@@ -31,11 +31,22 @@ directly. Upstream failures and invalid responses return 403. See the
 ## Governed RAG
 
 The [RAG contract](docs/contracts/rag-ask.v1.md) defines the requester and
-administrator routes. The application tests exercise policy decisions, a
-protected review and corrected release through the persistence ports. Runtime
-configuration awaits storage support for the RAG policy and protected case.
-The default application denies `/api/v1/governed/rag/ask` until a complete RAG
-configuration is available.
+administrator routes. Configure supervision, then set these settings:
+
+| Setting | Environment variable | Default |
+| --- | --- | --- |
+| `rag_upstream_base_url` | `GOVERNANCE_RAG_UPSTREAM_BASE_URL` | unset (route denies) |
+| `rag_timeout_seconds` | `GOVERNANCE_RAG_TIMEOUT_SECONDS` | 60, capped at 120 |
+| `rag_policy_path` | `GOVERNANCE_RAG_POLICY_PATH` | `policies/rag-ask-review.draft-1.json` |
+| `rag_release_key` | `GOVERNANCE_RAG_RELEASE_KEY` | unset; 32 characters or more |
+
+The upstream URL is the rag-service origin, without path or credentials.
+Startup fails when it is set without `GOVERNANCE_DATABASE` and the release key.
+Without the upstream URL, `/api/v1/governed/rag/ask` and the release route
+return 403. The RAG policy snapshot and the protected case share the local
+SQLite store with Q&A: snapshots carry a `rag` discriminator, and historical
+Q&A snapshots keep their original bytes. Tests reopen the store between the
+retained answer, the supervisor resolution and the release.
 
 ## Local Q&A assessment
 

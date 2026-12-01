@@ -1,5 +1,6 @@
 import json
 import sqlite3
+from contextlib import closing
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -363,3 +364,133 @@ def test_rag_policy_rejects_invalid_documents(tmp_path, policy):
 def test_rag_policy_flag_requires_a_boolean():
     with pytest.raises(ValueError, match="must be a boolean"):
         RagPolicy("rag", "1", allow_complete=1)
+
+
+def _composed_settings(tmp_path, policy):
+    policy_path = tmp_path / "rag-policy.json"
+    policy_path.write_text(json.dumps(asdict(policy)), encoding="utf-8")
+    return Settings(
+        _env_file=None,
+        database=tmp_path / "governance.db",
+        rag_upstream_base_url="http://rag.test",
+        rag_timeout_seconds=2,
+        rag_policy_path=policy_path,
+        rag_release_key="synthetic-rag-release-key-material-0001",
+    )
+
+
+def _composed_client(settings):
+    app = create_app(settings)
+
+    def validate(token):
+        if token != _ADMIN["X-Admin-Token"]:
+            raise AdminTokenRejectedError("Synthetic administrator rejected")
+
+    app.state.authorize_supervisor = AuthorizeSupervisor(
+        SimpleNamespace(validate=validate)
+    )
+    return TestClient(app)
+
+
+def test_settings_compose_persistent_review_that_survives_reopening(
+    tmp_path, respx_mock
+):
+    settings = _composed_settings(tmp_path, RagPolicy("rag-ask-review", "draft-1"))
+    respx_mock.post("http://rag.test/ask").respond(200, json=_answer())
+
+    retained = _composed_client(settings).post(_ASK, json={"query": _QUERY})
+
+    assert retained.status_code == 202
+    case_id = retained.json()["review_id"]
+    ticket = {"Authorization": f"Bearer {retained.json()['review_token']}"}
+    reopened = _composed_client(settings)
+    detail = reopened.get(f"/api/v1/review-cases/{case_id}", headers=_ADMIN)
+    assert detail.status_code == 200
+    assert detail.json()["reason_codes"] == ["RAG_REVIEW_REQUIRED"]
+    assert detail.json()["rag"]["blocks"][0]["text"] == _BLOCK_TEXT
+    assert detail.json()["rag"]["blocks"][0]["cite_id"] == "42"
+    fixed = "Corrected synthetic answer [1]."
+    resolved = reopened.post(
+        f"/api/v1/review-cases/{case_id}/resolution",
+        headers=_ADMIN,
+        json={"outcome": "modify", "answer_text": fixed, "justification": "Test"},
+    )
+    assert resolved.status_code == 201
+    released = _composed_client(settings).get(
+        f"/api/v1/governed/rag/reviews/{case_id}", headers=ticket
+    )
+    assert released.status_code == 200
+    assert released.json()["answer_text"] == fixed
+    assert released.json()["timing_ms"] == _TIMING
+    assert _BLOCK_TEXT not in released.text
+    with closing(sqlite3.connect(settings.database)) as connection:
+        (policy,) = connection.execute("SELECT snapshot_json FROM policies").fetchone()
+        (verdict,) = connection.execute("SELECT verdict FROM assessments").fetchone()
+    assert json.loads(policy) == {
+        "allow_complete": False,
+        "kind": "rag",
+        "policy_id": "rag-ask-review",
+        "version": "draft-1",
+    }
+    assert verdict == "suspend"
+
+
+def test_composed_policy_change_without_new_version_denies_and_stores_nothing_new(
+    tmp_path, respx_mock
+):
+    settings = _composed_settings(tmp_path, RagPolicy("rag", "1"))
+    respx_mock.post("http://rag.test/ask").respond(200, json=_answer())
+    client = _composed_client(settings)
+    assert client.post(_ASK, json={"query": _QUERY}).status_code == 202
+    settings.rag_policy_path.write_text(
+        json.dumps(asdict(RagPolicy("rag", "1", allow_complete=True))),
+        encoding="utf-8",
+    )
+
+    result = _composed_client(settings).post(_ASK, json={"query": _QUERY})
+
+    assert result.status_code == 403
+    with closing(sqlite3.connect(settings.database)) as connection:
+        counts = connection.execute(
+            "SELECT (SELECT count(*) FROM assessments), "
+            "(SELECT count(*) FROM review_cases), (SELECT count(*) FROM policies)"
+        ).fetchone()
+    assert counts == (1, 1, 1)
+
+
+def test_composed_allowance_and_missing_policy_fail_or_release_as_configured(
+    tmp_path, respx_mock
+):
+    settings = _composed_settings(tmp_path, RagPolicy("rag", "2", allow_complete=True))
+    respx_mock.post("http://rag.test/ask").respond(200, json=_answer())
+
+    allowed = _composed_client(settings).post(_ASK, json={"query": _QUERY})
+    settings.rag_policy_path.unlink()
+    missing = _composed_client(settings).post(_ASK, json={"query": _QUERY})
+
+    assert allowed.status_code == 200
+    assert allowed.json()["used_refs_report"] == "[1] Synthetic title"
+    assert missing.status_code == 403
+    assert missing.json()["code"] == "RAG_DENIED"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"database": None},
+        {"rag_release_key": None},
+        {"rag_upstream_base_url": "http://rag.test/ask"},
+        {"rag_release_key": "too-short"},
+        {"rag_timeout_seconds": 0},
+    ],
+)
+def test_rag_settings_reject_incomplete_or_unsafe_configuration(tmp_path, changes):
+    values = {
+        "database": tmp_path / "governance.db",
+        "rag_upstream_base_url": "http://rag.test",
+        "rag_release_key": "synthetic-rag-release-key-material-0001",
+        **changes,
+    }
+
+    with pytest.raises(ValueError, match="validation error"):
+        Settings(_env_file=None, **values)

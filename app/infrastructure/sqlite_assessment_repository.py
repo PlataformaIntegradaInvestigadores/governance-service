@@ -15,6 +15,7 @@ from app.domain.qa import (
     Verdict,
 )
 from app.domain.qa_sampling import QaSample, QaSampleNotFoundError, QaSamplingPolicy
+from app.domain.rag import RagBlock, RagPolicy, RagTiming, RetainedRagContent
 from app.domain.resolution import (
     ReviewCaseAlreadyResolvedError,
     ReviewOutcome,
@@ -170,21 +171,64 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _content_json(content: RetainedQaContent) -> str:
-    document = {
-        "qa_pairs": [
-            {"question": pair.question, "answer": pair.answer}
-            for pair in content.qa_pairs
-        ],
-        "source_article_ids": list(content.source_article_ids),
-    }
+# Q&A snapshots predate the discriminator and keep their original bytes.
+_RAG_KIND = "rag"
+
+
+def _canonical(document: dict) -> str:
     return json.dumps(
         document, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     )
 
 
-def _read_content(document_json: str) -> RetainedQaContent:
+def _policy_json(policy: QaPolicy | RagPolicy) -> str:
+    fields = asdict(policy)
+    if isinstance(policy, RagPolicy):
+        fields["kind"] = _RAG_KIND
+    elif not policy.allow_complete:
+        # Keep existing review-only snapshots byte-for-byte compatible.
+        del fields["allow_complete"]
+    return json.dumps(fields, sort_keys=True, separators=(",", ":"))
+
+
+def _read_policy(snapshot_json: str) -> QaPolicy | RagPolicy:
+    fields = json.loads(snapshot_json)
+    if fields.pop("kind", None) == _RAG_KIND:
+        return RagPolicy(**fields)
+    return QaPolicy(**fields)
+
+
+def _content_json(content: RetainedQaContent | RetainedRagContent) -> str:
+    if isinstance(content, RetainedRagContent):
+        return _canonical(
+            {
+                "kind": _RAG_KIND,
+                "query": content.query,
+                "answer_text": content.answer_text,
+                "blocks": [asdict(block) for block in content.blocks],
+                "timing_ms": asdict(content.timing_ms),
+            }
+        )
+    return _canonical(
+        {
+            "qa_pairs": [
+                {"question": pair.question, "answer": pair.answer}
+                for pair in content.qa_pairs
+            ],
+            "source_article_ids": list(content.source_article_ids),
+        }
+    )
+
+
+def _read_content(document_json: str) -> RetainedQaContent | RetainedRagContent:
     document = json.loads(document_json)
+    if document.get("kind") == _RAG_KIND:
+        return RetainedRagContent(
+            document["query"],
+            document["answer_text"],
+            tuple(RagBlock(**block) for block in document["blocks"]),
+            RagTiming(**document["timing_ms"]),
+        )
     return RetainedQaContent(
         tuple(
             RetainedQaPair(pair["question"], pair["answer"])
@@ -213,11 +257,7 @@ class SqliteAssessmentRepository:
             policy.version,
         ):
             raise ValueError("Assessment and policy identities must match")
-        policy_fields = asdict(policy)
-        if not policy.allow_complete:
-            # Keep existing review-only snapshots byte-for-byte compatible.
-            del policy_fields["allow_complete"]
-        snapshot = json.dumps(policy_fields, sort_keys=True, separators=(",", ":"))
+        snapshot = _policy_json(policy)
         digest = _sha256(snapshot)
         with closing(sqlite3.connect(self._path)) as connection, connection:
             connection.execute("PRAGMA foreign_keys = ON")
@@ -276,7 +316,7 @@ class SqliteAssessmentRepository:
         return RecordedAssessment(
             row["assessment_id"],
             datetime.fromisoformat(row["created_at"]),
-            QaPolicy(**json.loads(row["snapshot_json"])),
+            _read_policy(row["snapshot_json"]),
             Assessment(
                 Verdict(row["verdict"]),
                 row["policy_id"],

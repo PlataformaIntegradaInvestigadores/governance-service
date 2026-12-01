@@ -67,6 +67,17 @@ The bundled draft policy requires review for structurally complete output.
 A distinct policy version may enable allowance for complete output. The
 policy snapshot and its checksum are immutable per policy ID and version.
 
+## Configuration
+
+Service settings use the `GOVERNANCE_` prefix. `rag_upstream_base_url`
+(`GOVERNANCE_RAG_UPSTREAM_BASE_URL`) is the rag-service origin.
+`rag_policy_path` (`GOVERNANCE_RAG_POLICY_PATH`) defaults to
+`policies/rag-ask-review.draft-1.json`. `rag_timeout_seconds`
+(`GOVERNANCE_RAG_TIMEOUT_SECONDS`) defaults to 60 and accepts up to 120.
+`rag_release_key` (`GOVERNANCE_RAG_RELEASE_KEY`) signs review tokens and needs
+32 characters or more. The upstream URL also requires `GOVERNANCE_DATABASE`.
+Without the upstream URL, both requester endpoints return 403 `RAG_DENIED`.
+
 ## Supervisor endpoints
 
 Use the existing `GET /api/v1/review-cases/{case_id}` and

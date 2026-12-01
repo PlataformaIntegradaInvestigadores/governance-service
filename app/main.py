@@ -11,6 +11,7 @@ from app.api import governed_qa, governed_rag, qa_samples, review_cases, supervi
 from app.api.errors import register_error_handlers
 from app.api.routes import health_router, router
 from app.application.record_qa_assessment import RecordQaAssessment
+from app.application.record_rag_assessment import RecordRagAssessment
 from app.application.resolve_review import ReviewCases
 from app.application.supervision import AuthorizeSupervisor
 from app.core.config import Settings
@@ -18,9 +19,13 @@ from app.infrastructure.admin_token_validator import (
     SearchAdminTokenValidator,
     create_admin_client,
 )
-from app.infrastructure.json_policy_repository import JsonPolicyRepository
+from app.infrastructure.json_policy_repository import (
+    JsonPolicyRepository,
+    JsonRagPolicyRepository,
+)
 from app.infrastructure.qa_response import assess_qa_response, retain_qa_content
 from app.infrastructure.qa_upstream import QaUpstream
+from app.infrastructure.rag_upstream import RagUpstream
 from app.infrastructure.sqlite_assessment_repository import (
     SqliteAssessmentRepository,
     SqliteQaDeliveryRepository,
@@ -58,6 +63,21 @@ def create_review_cases(settings: Settings) -> ReviewCases | None:
     )
 
 
+def create_rag_routes(
+    settings: Settings,
+) -> governed_rag.RagRouteDependencies | None:
+    if settings.rag_upstream_base_url is None:
+        return None
+    return governed_rag.RagRouteDependencies(
+        RagUpstream(str(settings.rag_upstream_base_url), settings.rag_timeout_seconds),
+        RecordRagAssessment(
+            JsonRagPolicyRepository(settings.rag_policy_path),
+            SqliteAssessmentRepository(settings.database),
+        ),
+        settings.rag_release_key.get_secret_value().encode(),
+    )
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -70,7 +90,7 @@ def create_app(
         version=__version__,
     )
     application.state.settings = settings
-    application.state.rag = rag
+    application.state.rag = rag if rag is not None else create_rag_routes(settings)
     application.state.authorize_supervisor = create_supervisor_authorizer(settings)
     application.state.review_cases = create_review_cases(settings)
     application.state.qa_upstream = None

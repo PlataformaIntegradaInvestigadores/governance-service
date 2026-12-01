@@ -3,6 +3,7 @@ import logging
 import sqlite3
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
@@ -13,6 +14,7 @@ from app.application.resolve_review import ReviewCases
 from app.core.config import Settings
 from app.domain.qa import Assessment, QaPolicy, RecordedAssessment, Verdict
 from app.domain.resolution import (
+    InvalidRecommendationResolutionError,
     JustificationRequiredError,
     ReviewCaseAlreadyResolvedError,
     ReviewCaseExpiredError,
@@ -24,6 +26,7 @@ from app.domain.resolution import (
 from app.domain.review import (
     RetainedQaContent,
     RetainedQaPair,
+    RetainedRecommendation,
     ReviewCase,
     ReviewCaseIntegrityError,
 )
@@ -756,3 +759,29 @@ def test_settings_compose_the_review_workflow(tmp_path):
 def test_review_window_setting_is_bounded(minutes):
     with pytest.raises(ValueError, match="review_window_minutes"):
         Settings(_env_file=None, review_window_minutes=minutes)
+
+
+def test_correction_of_another_case_kind_is_rejected_without_storing():
+    created = datetime(2026, 1, 1, tzinfo=UTC)
+    recommendation = RetainedRecommendation(
+        '{"recommendations":[{"rank":1}]}', (1,), "approve", True
+    )
+    cases = {"rec": ReviewCase("rec", "a-rec", created, recommendation)}
+    saved = []
+    workflow = ReviewCases(
+        SimpleNamespace(get=lambda _: None),
+        SimpleNamespace(get=cases.get),
+        SimpleNamespace(get=lambda _: None, save=saved.append),
+        timedelta(days=1),
+        clock=lambda: created,
+    )
+
+    with pytest.raises(InvalidRecommendationResolutionError):
+        workflow.resolve(
+            "rec",
+            Supervisor("s-1", "Synthetic supervisor"),
+            ReviewOutcome.APPROVE,
+            "Synthetic justification",
+            modified_rag_answer="Synthetic answer [1].",
+        )
+    assert not saved

@@ -1,18 +1,31 @@
 import json
+from dataclasses import asdict
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from app.api.errors import SupervisionNotConfiguredError
 from app.api.supervisors import current_supervisor
 from app.application.resolve_review import ReviewCases
+from app.domain.rag import RetainedRagContent
 from app.domain.resolution import (
     MAX_JUSTIFICATION_LENGTH,
     ReviewOutcome,
     ReviewResolution,
 )
-from app.domain.review import RetainedQaContent, RetainedQaPair
+from app.domain.review import (
+    RetainedQaContent,
+    RetainedQaPair,
+    RetainedRecommendation,
+)
 from app.domain.supervision import Supervisor
 
 router = APIRouter(prefix="/review-cases", tags=["Review cases"])
@@ -49,11 +62,23 @@ class ResolutionRequest(BaseModel):
         default=None, min_length=1, max_length=1000
     )
 
+    answer_text: _Text | None = None
+
+    @field_validator("answer_text")
+    @classmethod
+    def validate_answer_encoding(cls, value: str | None) -> str | None:
+        if value is not None:
+            value.encode("utf-8")
+        return value
+
     @model_validator(mode="after")
-    def pairs_only_for_modify(self) -> "ResolutionRequest":
-        edits = (self.qa_pairs is not None) + (self.retained_ranks is not None)
-        if edits != (self.outcome == "modify"):
-            raise ValueError("Modify requires exactly one edit")
+    def content_only_for_modify(self) -> "ResolutionRequest":
+        supplied = sum(
+            value is not None
+            for value in (self.qa_pairs, self.retained_ranks, self.answer_text)
+        )
+        if supplied != (self.outcome == "modify"):
+            raise ValueError("Modify requires exactly one correction")
         return self
 
 
@@ -94,6 +119,34 @@ def _resolution(resolution: ReviewResolution) -> dict:
     }
 
 
+def _review_content(
+    case_content: RetainedQaContent | RetainedRecommendation | RetainedRagContent,
+) -> dict:
+    if isinstance(case_content, RetainedRecommendation):
+        return {
+            "recommendation": json.loads(case_content.response_json),
+            "review_plan": {
+                "outcome": case_content.permitted_outcome,
+                "retained_ranks": list(case_content.allowed_ranks),
+            },
+        }
+    if isinstance(case_content, RetainedRagContent):
+        cited, unresolved = case_content.citations()
+        return {
+            "rag": {
+                "query": case_content.query,
+                "answer_text": case_content.answer_text,
+                "blocks": [asdict(block) for block in case_content.blocks],
+                "cited_positions": list(cited),
+                "unresolved_positions": list(unresolved),
+            }
+        }
+    return {
+        "qa_pairs": [asdict(pair) for pair in case_content.qa_pairs],
+        "source_article_ids": list(case_content.source_article_ids),
+    }
+
+
 @router.get("/{case_id}", dependencies=[Depends(current_supervisor)])
 def view_case(case_id: str, reviews: _Reviews, response: Response) -> dict:
     view = reviews.view(case_id)
@@ -102,24 +155,6 @@ def view_case(case_id: str, reviews: _Reviews, response: Response) -> dict:
         status = view.resolution.outcome.value
     else:
         status = "expired" if view.expired else "pending"
-    content = view.case.content
-    body = (
-        {
-            "recommendation": json.loads(content.response_json),
-            "review_plan": {
-                "outcome": content.permitted_outcome,
-                "retained_ranks": list(content.allowed_ranks),
-            },
-        }
-        if not isinstance(content, RetainedQaContent)
-        else {
-            "qa_pairs": [
-                {"question": pair.question, "answer": pair.answer}
-                for pair in content.qa_pairs
-            ],
-            "source_article_ids": list(content.source_article_ids),
-        }
-    )
     return {
         "case_id": view.case.case_id,
         "assessment_id": view.case.assessment_id,
@@ -131,7 +166,7 @@ def view_case(case_id: str, reviews: _Reviews, response: Response) -> dict:
             "version": view.record.policy.version,
         },
         "reason_codes": list(view.record.assessment.reason_codes),
-        **body,
+        **_review_content(view.case.content),
         "resolution": (
             _resolution(view.resolution) if view.resolution is not None else None
         ),
@@ -158,6 +193,7 @@ def resolve_case(
         body.justification,
         pairs,
         tuple(body.retained_ranks) if body.retained_ranks is not None else None,
+        modified_rag_answer=body.answer_text,
     )
     response.status_code = 201 if result.created else 200
     response.headers.update(_NO_STORE)

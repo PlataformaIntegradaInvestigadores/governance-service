@@ -3,16 +3,19 @@ import sqlite3
 from dataclasses import asdict, replace
 from datetime import UTC
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from app.application.record_qa_assessment import RecordQaAssessment
+from app.application.record_rag_assessment import RecordRagAssessment
 from app.domain.qa import (
     InvalidPolicyError,
     PolicyVersionConflictError,
     QaPolicy,
     Verdict,
 )
+from app.domain.rag import RagPolicy
 from app.infrastructure.json_policy_repository import JsonPolicyRepository
 from app.infrastructure.qa_response import assess_qa_response, retain_qa_content
 from app.infrastructure.sqlite_assessment_repository import (
@@ -253,3 +256,38 @@ def test_checked_in_policy_has_the_documented_experimental_version():
         Path(__file__).resolve().parents[1] / "policies/search-qa-review.draft-1.json"
     ).load()
     assert policy == QaPolicy("search-qa-review", "draft-1", 3)
+
+
+def test_qa_and_rag_snapshots_share_storage_and_keep_their_types(
+    policy_path, database_path, payload
+):
+    qa_record = create_qa_assessor(policy_path, database_path).execute(payload)
+    with sqlite3.connect(database_path) as connection:
+        qa_snapshot = connection.execute(
+            "SELECT snapshot_json FROM policies"
+        ).fetchone()
+    rag_policy = RagPolicy("qa-review", "draft-2")
+    rag_record = RecordRagAssessment(
+        SimpleNamespace(load=lambda: rag_policy),
+        SqliteAssessmentRepository(database_path),
+    ).execute(None)
+    conflicting = RecordRagAssessment(
+        SimpleNamespace(load=lambda: RagPolicy("qa-review", "draft-1")),
+        SqliteAssessmentRepository(database_path),
+    )
+
+    with pytest.raises(PolicyVersionConflictError, match="without a new version"):
+        conflicting.execute(None)
+    reopened = SqliteAssessmentRepository(database_path)
+    assert reopened.get(qa_record.assessment_id).policy == QaPolicy(
+        "qa-review", "draft-1", 3
+    )
+    assert reopened.get(rag_record.assessment_id).policy == rag_policy
+    with sqlite3.connect(database_path) as connection:
+        assert (
+            connection.execute(
+                "SELECT snapshot_json FROM policies WHERE version = 'draft-1'"
+            ).fetchone()
+            == qa_snapshot
+        )
+        assert connection.execute("SELECT count(*) FROM assessments").fetchone() == (2,)

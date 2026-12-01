@@ -29,11 +29,17 @@ class Settings(BaseSettings):
     recommender_policy_path: Path = Path("policies/recommender-fairness.draft-3.json")
     recommender_monitor_policy_path: Path | None = None
     recommender_hmac_key: SecretStr | None = Field(default=None, min_length=32)
+    # Governed RAG stays denied (403) until the upstream is configured.
+    rag_upstream_base_url: AnyHttpUrl | None = None
+    rag_timeout_seconds: float = Field(default=60.0, gt=0, le=120)
+    rag_policy_path: Path = Path("policies/rag-ask-review.draft-1.json")
+    rag_release_key: SecretStr | None = Field(default=None, min_length=32)
 
     @field_validator(
         "qa_upstream_base_url",
         "admin_verifier_base_url",
         "recommender_upstream_base_url",
+        "rag_upstream_base_url",
     )
     @classmethod
     def validate_service_origin(cls, value: AnyHttpUrl | None) -> AnyHttpUrl | None:
@@ -73,4 +79,8 @@ class Settings(BaseSettings):
             self.database is None or self.recommender_hmac_key is None
         ):
             raise ValueError("Governed recommendations require a database and HMAC key")
+        if self.rag_upstream_base_url is not None and (
+            self.database is None or self.rag_release_key is None
+        ):
+            raise ValueError("Governed RAG requires a database and a release key")
         return self

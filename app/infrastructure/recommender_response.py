@@ -13,6 +13,7 @@ from app.domain.recommender import (
     review_plan,
 )
 from app.domain.review import RetainedRecommendation
+from app.infrastructure.policy_files import read_policy_data
 
 
 class _Schema(BaseModel):
@@ -33,7 +34,7 @@ class _Policy(_Schema):
 
 
 def load_recommender_policy(path: Path) -> RecommenderPolicy:
-    policy = _Policy.model_validate_json(path.read_bytes())
+    policy = _Policy.model_validate(read_policy_data(path))
     return RecommenderPolicy(
         policy.version,
         policy.weight,

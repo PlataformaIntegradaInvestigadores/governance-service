@@ -27,13 +27,13 @@ class Settings(BaseSettings):
     qa_release_key: SecretStr | None = Field(default=None, min_length=32)
     recommender_upstream_base_url: AnyHttpUrl | None = None
     recommender_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
-    recommender_policy_path: Path = Path("policies/recommender-fairness.draft-3.json")
+    recommender_policy_path: Path = Path("policies/recommender-fairness.draft-3.yaml")
     recommender_monitor_policy_path: Path | None = None
     recommender_hmac_key: SecretStr | None = Field(default=None, min_length=32)
     # Governed RAG stays denied (403) until the upstream is configured.
     rag_upstream_base_url: AnyHttpUrl | None = None
     rag_timeout_seconds: float = Field(default=60.0, gt=0, le=120)
-    rag_policy_path: Path = Path("policies/rag-ask-review.draft-1.json")
+    rag_policy_path: Path = Path("policies/rag-ask-review.draft-1.yaml")
     rag_release_key: SecretStr | None = Field(default=None, min_length=32)
 
     @field_validator(

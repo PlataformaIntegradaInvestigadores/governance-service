@@ -73,6 +73,15 @@ def create_review_cases(settings: Settings) -> ReviewCases | None:
     )
 
 
+def create_decision_explainer(settings: Settings) -> ExplainDecision | None:
+    if settings.database is None:
+        return None
+    assessments = SqliteAssessmentRepository(settings.database)
+    return ExplainDecision(
+        assessments, SqliteReviewCaseRepository(settings.database), assessments
+    )
+
+
 def create_rag_routes(
     settings: Settings,
 ) -> governed_rag.RagRouteDependencies | None:
@@ -103,14 +112,7 @@ def create_app(
     application.state.rag = rag if rag is not None else create_rag_routes(settings)
     application.state.authorize_supervisor = create_supervisor_authorizer(settings)
     application.state.review_cases = create_review_cases(settings)
-    application.state.decision_explainer = (
-        ExplainDecision(
-            SqliteAssessmentRepository(settings.database),
-            SqliteReviewCaseRepository(settings.database),
-        )
-        if settings.database is not None
-        else None
-    )
+    application.state.decision_explainer = create_decision_explainer(settings)
     application.state.qa_upstream = None
     application.state.qa_release_key = None
     application.state.qa_deliveries = None

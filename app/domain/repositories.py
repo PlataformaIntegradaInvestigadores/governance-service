@@ -31,6 +31,12 @@ class AssessmentRepository(Protocol):
     def get(self, assessment_id: str) -> RecordedAssessment | None: ...
 
 
+class AppliedParametersRepository(Protocol):
+    """Recorded rerank parameters of a recommendation, without identities."""
+
+    def applied_parameters(self, assessment_id: str) -> dict[str, object] | None: ...
+
+
 class ReviewCaseRepository(Protocol):
     """Protected reads of retained content for reviewers."""
 

@@ -437,6 +437,19 @@ class SqliteAssessmentRepository:
             row["case_id"],
         )
 
+    def applied_parameters(self, assessment_id: str) -> dict[str, object] | None:
+        with closing(sqlite3.connect(self._path)) as connection:
+            row = connection.execute(
+                "SELECT metadata_json FROM recommender_audit WHERE assessment_id = ?",
+                (assessment_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        rerank = json.loads(row[0]).get("rerank")
+        if rerank is not None and not isinstance(rerank, dict):
+            raise ValueError("Stored rerank parameters are malformed")
+        return rerank
+
 
 class SqliteQaDeliveryRepository:
     def __init__(self, path: Path, retain_content: bool = False) -> None:

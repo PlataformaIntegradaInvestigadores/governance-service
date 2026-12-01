@@ -12,8 +12,10 @@ from app.domain.qa_sampling import QaSamplingPolicy
 def unique_policy_fields(pairs: list[tuple[object, object]]) -> dict[str, object]:
     result: dict[str, object] = {}
     for key, value in pairs:
-        if not isinstance(key, str) or key in result:
-            raise ValueError("Policy fields must have unique string names")
+        if not isinstance(key, str):
+            raise ValueError("Policy fields must have string names")
+        if key in result:
+            raise ValueError(f"Duplicate policy field: {key}")
         result[key] = value
     return result
 

@@ -17,6 +17,7 @@ from app.domain.qa import (
     Verdict,
 )
 from app.domain.qa_sampling import QaSample, QaSampleNotFoundError, QaSamplingPolicy
+from app.domain.rag import RagBlock, RagPolicy, RagTiming, RetainedRagContent
 from app.domain.recommender import RecommenderPolicy
 from app.domain.resolution import (
     ReviewCaseAlreadyResolvedError,
@@ -202,28 +203,77 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _content_json(
-    content: RetainedQaContent | RetainedRecommendation | RecommendationSelection,
-) -> str:
-    if isinstance(content, RecommendationSelection):
-        return json.dumps({"retained_ranks": content.ranks})
-    if isinstance(content, RetainedRecommendation):
-        return json.dumps({"recommendation": asdict(content)}, sort_keys=True)
-    document = {
-        "qa_pairs": [
-            {"question": pair.question, "answer": pair.answer}
-            for pair in content.qa_pairs
-        ],
-        "source_article_ids": list(content.source_article_ids),
-    }
+# Q&A and recommendation snapshots predate the discriminator; keep their bytes.
+_RAG_KIND = "rag"
+
+
+def _canonical(document: dict) -> str:
     return json.dumps(
         document, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     )
 
 
+def _policy_fields(policy: QaPolicy | RecommenderPolicy | RagPolicy) -> dict:
+    fields = asdict(policy)
+    if isinstance(policy, RagPolicy):
+        fields["kind"] = _RAG_KIND
+    elif isinstance(policy, QaPolicy) and not policy.allow_complete:
+        # Keep existing review-only snapshots byte-for-byte compatible.
+        del fields["allow_complete"]
+    return fields
+
+
+def _read_policy(snapshot_json: str) -> QaPolicy | RecommenderPolicy | RagPolicy:
+    fields = json.loads(snapshot_json)
+    if fields.get("kind") == _RAG_KIND:
+        del fields["kind"]
+        return RagPolicy(**fields)
+    if "protected_attribute" in fields:
+        return RecommenderPolicy(**fields)
+    return QaPolicy(**fields)
+
+
+def _content_json(
+    content: (
+        RetainedQaContent
+        | RetainedRecommendation
+        | RecommendationSelection
+        | RetainedRagContent
+    ),
+) -> str:
+    if isinstance(content, RecommendationSelection):
+        return json.dumps({"retained_ranks": content.ranks})
+    if isinstance(content, RetainedRecommendation):
+        return json.dumps({"recommendation": asdict(content)}, sort_keys=True)
+    if isinstance(content, RetainedRagContent):
+        return _canonical(
+            {
+                "kind": _RAG_KIND,
+                "query": content.query,
+                "answer_text": content.answer_text,
+                "blocks": [asdict(block) for block in content.blocks],
+                "timing_ms": asdict(content.timing_ms),
+            }
+        )
+    return _canonical(
+        {
+            "qa_pairs": [
+                {"question": pair.question, "answer": pair.answer}
+                for pair in content.qa_pairs
+            ],
+            "source_article_ids": list(content.source_article_ids),
+        }
+    )
+
+
 def _read_content(
     document_json: str,
-) -> RetainedQaContent | RetainedRecommendation | RecommendationSelection:
+) -> (
+    RetainedQaContent
+    | RetainedRecommendation
+    | RecommendationSelection
+    | RetainedRagContent
+):
     document = json.loads(document_json)
     if "retained_ranks" in document:
         return RecommendationSelection(tuple(document["retained_ranks"]))
@@ -231,6 +281,13 @@ def _read_content(
         recommendation = document["recommendation"]
         recommendation["allowed_ranks"] = tuple(recommendation["allowed_ranks"])
         return RetainedRecommendation(**recommendation)
+    if document.get("kind") == _RAG_KIND:
+        return RetainedRagContent(
+            document["query"],
+            document["answer_text"],
+            tuple(RagBlock(**block) for block in document["blocks"]),
+            RagTiming(**document["timing_ms"]),
+        )
     return RetainedQaContent(
         tuple(
             RetainedQaPair(pair["question"], pair["answer"])
@@ -320,12 +377,8 @@ class SqliteAssessmentRepository:
             policy.version,
         ):
             raise ValueError("Assessment and policy identities must match")
-        policy_fields = asdict(policy)
-        if isinstance(policy, QaPolicy) and not policy.allow_complete:
-            # Keep existing review-only snapshots byte-for-byte compatible.
-            del policy_fields["allow_complete"]
         SqliteAssessmentRepository._store_policy(
-            connection, policy.policy_id, policy.version, policy_fields
+            connection, policy.policy_id, policy.version, _policy_fields(policy)
         )
         connection.execute(
             "INSERT INTO assessments VALUES (?, ?, ?, ?, ?, ?)",
@@ -371,16 +424,10 @@ class SqliteAssessmentRepository:
             return None
         if _sha256(row["snapshot_json"]) != row["sha256"]:
             raise ValueError("Stored policy snapshot digest mismatch")
-        fields = json.loads(row["snapshot_json"])
-        policy = (
-            RecommenderPolicy(**fields)
-            if "protected_attribute" in fields
-            else QaPolicy(**fields)
-        )
         return RecordedAssessment(
             row["assessment_id"],
             datetime.fromisoformat(row["created_at"]),
-            policy,
+            _read_policy(row["snapshot_json"]),
             Assessment(
                 Verdict(row["verdict"]),
                 row["policy_id"],

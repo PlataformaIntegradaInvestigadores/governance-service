@@ -64,7 +64,7 @@ contienen credenciales.
 | `ENVIRONMENT` | `local`, `staging` o `production` | `local` |
 | `PUBLIC_BASE_PATH` | Servidor declarado en OpenAPI | `/api/v1` |
 | `PORT` | Puerto en Compose y contenedor (Uvicorn directo usa `--port`) | `8005` |
-| `DATABASE` | Archivo SQLite escribible; requerido por revisión, Q&A y recomendaciones | sin valor |
+| `DATABASE` | Archivo SQLite escribible; requerido por revisión, Q&A, recomendaciones y RAG | sin valor |
 | `ADMIN_VERIFIER_BASE_URL` | Origen interno de `search-service` que valida tokens | sin valor |
 | `ADMIN_VERIFIER_TIMEOUT_SECONDS` | Tiempo máximo de validación (máx. 30) | `3` |
 | `REVIEW_WINDOW_MINUTES` | Plazo para resolver un caso (máx. 10080) | `1440` |
@@ -78,6 +78,10 @@ contienen credenciales.
 | `RECOMMENDER_POLICY_PATH` | Política de equidad | `policies/recommender-fairness.draft-3.json` |
 | `RECOMMENDER_MONITOR_POLICY_PATH` | Política del monitor por ventanas | sin valor |
 | `RECOMMENDER_TIMEOUT_SECONDS` | Tiempo máximo hacia el recomendador (máx. 120) | `30` |
+| `RAG_UPSTREAM_BASE_URL` | Origen de `rag-service`, sin ruta; activa el RAG gobernado | sin valor |
+| `RAG_RELEASE_KEY` | Secreto aleatorio estable, ≥ 32 caracteres, para los tokens de revisión RAG | sin valor |
+| `RAG_POLICY_PATH` | Política de RAG | `policies/rag-ask-review.draft-1.json` |
+| `RAG_TIMEOUT_SECONDS` | Tiempo máximo hacia `rag-service` (máx. 120) | `60` |
 
 Guarda las bases locales en el directorio ignorado `local/` y usa solo datos
 sintéticos.
@@ -93,6 +97,8 @@ Todas las rutas cuelgan de `/api/v1`. Las de administrador exigen la cabecera
 | `GET /governed/qa/reviews/{review_id}` | Solicitante (token de revisión) | Consultar una Q&A retenida |
 | `POST /governed/recommender/recommend` | Solicitante | Obtener recomendaciones gobernadas |
 | `GET /governed/recommender/reviews/{review_id}` | Solicitante (token de revisión) | Consultar una recomendación retenida |
+| `POST /governed/rag/ask` | Solicitante | Preguntar al RAG con gobernanza |
+| `GET /governed/rag/reviews/{review_id}` | Solicitante (token de revisión) | Consultar una respuesta RAG retenida |
 | `GET /supervisors/me` | Administrador | Comprobar el token (`{"role": "admin"}`) |
 | `GET /review-cases/{case_id}` | Administrador | Ver un caso retenido |
 | `POST /review-cases/{case_id}/resolution` | Administrador | Aprobar, modificar o rechazar un caso |
@@ -107,6 +113,7 @@ Los contratos completos:
 
 - [Q&A gobernada](docs/contracts/search-generate-qa.v1.md)
 - [Recomendaciones gobernadas](docs/contracts/ethical-recommender-recommend.v1.md)
+- [RAG gobernado](docs/contracts/rag-ask.v1.md)
 - [Muestreo retrospectivo](docs/contracts/qa-samples-v1.md)
 
 Para activar el monitor en el prototipo local, configure
@@ -154,6 +161,17 @@ equidad. Las respuestas protegidas omiten nombres y los autores se
 seudonimizan con HMAC. Detalle en
 [ADR 0006](docs/adr/0006-governed-recommendations.md).
 
+### RAG
+
+La política borrador retiene toda respuesta estructuralmente completa. Las
+citas `[n]` se resuelven por posición en los bloques; una cita sin bloque
+retiene la respuesta con `RAG_CITATION_WITHOUT_BLOCK` y una respuesta sin citas,
+con `RAG_CITATIONS_MISSING`. El servicio reconstruye el informe de referencias,
+no reenvía el detalle de errores del origen y rechaza `stream: true` con 422.
+El texto completo de los fragmentos queda en el expediente protegido para el
+revisor. Sin `RAG_UPSTREAM_BASE_URL`, ambas rutas responden 403. Detalle en
+[ADR 0009](docs/adr/0009-rag-ask-governance.md).
+
 ## Revisión por administradores
 
 Cada petición protegida envía el token a
@@ -170,8 +188,11 @@ autoriza. Ver [ADR 0005](docs/adr/0005-supervision-through-admin-token.md).
 Reglas de resolución (`approve`, `modify` o `reject`):
 
 - Rechazar o modificar exige una justificación (máx. 2000 caracteres). Aprobar
-  también la exige si la salida tiene `PARTIAL_GENERATION` o
-  `SOURCE_EVIDENCE_INCOMPLETE`.
+  también la exige si la salida tiene `PARTIAL_GENERATION`,
+  `SOURCE_EVIDENCE_INCOMPLETE`, `RAG_CITATION_WITHOUT_BLOCK` o
+  `RAG_CITATIONS_MISSING`. En RAG, `modify` lleva `answer_text` y sus citas
+  deben resolverse contra los bloques originales (si no, 422
+  `INVALID_RAG_CORRECTION`).
 - Un caso tiene una sola resolución final. Otro resultado u otro supervisor
   recibe 409 `CASE_ALREADY_RESOLVED`.
 - El caso vence tras `REVIEW_WINDOW_MINUTES`. Una resolución tardía registra el
@@ -187,6 +208,9 @@ Ver [ADR 0003](docs/adr/0003-final-review-resolutions-with-expiry.md).
 
 - El caso de revisión guarda solo pares pregunta-respuesta e identificadores de
   fuente. Descarta la salida cruda y los demás campos del origen.
+- En RAG, el caso guarda la consulta, la respuesta, los bloques con su texto y
+  los tiempos. La instantánea de la política RAG lleva el discriminador
+  `kind: rag`; las de Q&A y recomendaciones conservan sus bytes.
 - Las decisiones y los casos son de solo anexado. Un digest SHA-256 detecta
   contenido alterado al leer (`ReviewCaseIntegrityError`).
 - El contenido protegido no aparece en logs, mensajes de excepción, `repr` ni

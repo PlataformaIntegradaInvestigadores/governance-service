@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from app.domain.qa import RecordedAssessment
+from app.domain.rag import RetainedRagContent
 from app.domain.repositories import (
     AssessmentRepository,
     ReviewCaseRepository,
@@ -12,6 +13,7 @@ from app.domain.repositories import (
 )
 from app.domain.resolution import (
     InvalidRecommendationResolutionError,
+    InvalidReviewModificationError,
     JustificationRequiredError,
     ReviewCaseAlreadyResolvedError,
     ReviewCaseExpiredError,
@@ -95,6 +97,8 @@ class ReviewCases:
         justification: str | None = None,
         modified_pairs: tuple[RetainedQaPair, ...] | None = None,
         retained_ranks: tuple[int, ...] | None = None,
+        *,
+        modified_rag_answer: str | None = None,
     ) -> ResolutionResult:
         if outcome is ReviewOutcome.EXPIRED:
             raise ValueError("Expiry is recorded by the service, not a supervisor")
@@ -114,7 +118,9 @@ class ReviewCases:
             )
             if not (justification or "").strip():
                 raise JustificationRequiredError("This outcome needs a justification")
-        content = self._modified_content(case, outcome, modified_pairs, retained_ranks)
+        content = self._modified_content(
+            case, outcome, modified_pairs, retained_ranks, modified_rag_answer
+        )
         requested = ReviewResolution(
             str(uuid4()),
             case_id,
@@ -148,10 +154,13 @@ class ReviewCases:
         outcome: ReviewOutcome,
         pairs: tuple[RetainedQaPair, ...] | None,
         ranks: tuple[int, ...] | None,
-    ) -> RetainedQaContent | RecommendationSelection | None:
+        rag_answer: str | None,
+    ) -> RetainedQaContent | RecommendationSelection | RetainedRagContent | None:
         if isinstance(case.content, RetainedRecommendation):
-            if pairs is not None or (
-                (outcome is ReviewOutcome.MODIFY) != (ranks is not None)
+            if (
+                pairs is not None
+                or rag_answer is not None
+                or ((outcome is ReviewOutcome.MODIFY) != (ranks is not None))
             ):
                 raise InvalidRecommendationResolutionError
             if ranks is None:
@@ -164,9 +173,14 @@ class ReviewCases:
             return RecommendationSelection(ranks)
         if ranks is not None:
             raise InvalidRecommendationResolutionError
-        if pairs is None:
+        if pairs is None and rag_answer is None:
             return None
-        return RetainedQaContent(pairs, case.content.source_article_ids)
+        if isinstance(case.content, RetainedRagContent):
+            if pairs is None:
+                return case.content.correct(rag_answer)
+        elif rag_answer is None:
+            return RetainedQaContent(pairs, case.content.source_article_ids)
+        raise InvalidReviewModificationError("Modification must match the case kind")
 
     def expire_overdue(self) -> int:
         """Record an expiry for every pending case whose window has closed."""

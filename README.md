@@ -284,7 +284,7 @@ contenido modificado, entregas retenidas y decisiones de muestra) solo en
 El rol de ejecución solo puede borrar filas vencidas de `protected_content`; un
 trigger hace cumplir el plazo. Perder las claves deja ilegible el contenido, no
 los registros de auditoría. El prototipo SQLite guarda el contenido en claro. Ver
-[ADR 0009](docs/adr/0009-encrypted-protected-content-with-retention.md).
+[ADR 0010](docs/adr/0010-encrypted-protected-content-with-retention.md).
 
 ## Uso sin HTTP
 
@@ -363,7 +363,7 @@ Work items de Azure Boards:
 - AB#221–224: PBI, arranque, workflows y contenedor.
 - AB#230/231: evaluación de políticas y pruebas.
 - AB#240/241: casos de revisión protegidos; en PostgreSQL se cifran y se
-  purgan al vencer la retención (AB#321, ADR 0009).
+  purgan al vencer la retención (AB#321, ADR 0010).
 - AB#242, AB#244/245: vista, resolución y vencimiento de casos.
 - AB#248: verificación del token de administrador.
 - AB#258/259/260: almacén PostgreSQL, roles, cadena de hashes y su

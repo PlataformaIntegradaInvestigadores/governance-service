@@ -1,4 +1,4 @@
-# ADR 0009: Encrypted protected content with retention
+# ADR 0010: Encrypted protected content with retention
 
 ## Status
 

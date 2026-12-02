@@ -72,7 +72,8 @@ policy snapshot and its checksum are immutable per policy ID and version.
 Service settings use the `GOVERNANCE_` prefix. `rag_upstream_base_url`
 (`GOVERNANCE_RAG_UPSTREAM_BASE_URL`) is the rag-service origin.
 `rag_policy_path` (`GOVERNANCE_RAG_POLICY_PATH`) defaults to
-`policies/rag-ask-review.draft-1.json`. `rag_timeout_seconds`
+`policies/rag-ask-review.draft-1.yaml` (the JSON twin
+holds the same values). `rag_timeout_seconds`
 (`GOVERNANCE_RAG_TIMEOUT_SECONDS`) defaults to 60 and accepts up to 120.
 `rag_release_key` (`GOVERNANCE_RAG_RELEASE_KEY`) signs review tokens and needs
 32 characters or more. The upstream URL also requires `GOVERNANCE_DATABASE`.

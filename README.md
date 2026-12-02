@@ -23,7 +23,8 @@ El servicio es un prototipo local. Funciona hoy:
 - Muestreo retrospectivo reproducible de entregas de Q&A.
 
 Pendiente: integración con gateway y frontend, políticas institucionales
-aprobadas, almacén de políticas YAML y auditoría forense en PostgreSQL. Las
+aprobadas y almacén de políticas YAML. El almacén PostgreSQL con cadena de
+hashes cubre Q&A y revisión; recomendaciones y RAG aún usan SQLite. Las
 políticas incluidas (`policies/*.json`) son borradores experimentales, no
 umbrales institucionales.
 
@@ -65,6 +66,8 @@ contienen credenciales.
 | `PUBLIC_BASE_PATH` | Servidor declarado en OpenAPI | `/api/v1` |
 | `PORT` | Puerto en Compose y contenedor (Uvicorn directo usa `--port`) | `8005` |
 | `DATABASE` | Archivo SQLite escribible; requerido por revisión, Q&A, recomendaciones y RAG | sin valor |
+| `DATABASE_URL` | PostgreSQL (URL libpq) en lugar de `DATABASE`; no admite ambos | sin valor |
+| `AUDIT_CHECKPOINT_PATH` | Archivo de puntos de control de la cadena de auditoría | sin valor |
 | `ADMIN_VERIFIER_BASE_URL` | Origen interno de `search-service` que valida tokens | sin valor |
 | `ADMIN_VERIFIER_TIMEOUT_SECONDS` | Tiempo máximo de validación (máx. 30) | `3` |
 | `REVIEW_WINDOW_MINUTES` | Plazo para resolver un caso (máx. 10080) | `1440` |
@@ -214,6 +217,9 @@ política con sus parámetros, parámetros aplicados cuando se registraron y la
 evidencia del caso protegido mientras se conserve. Usa la decisión original,
 aunque después se resuelva la revisión o cambie la versión de la política.
 Detalle en el [contrato de explicación](docs/contracts/decision-explanation.v1.md).
+Por ahora la explicación lee el almacén SQLite (`DATABASE`), como el RAG y el
+recomendador. Con solo `DATABASE_URL` (PostgreSQL) la ruta responde
+`EXPLANATION_UNAVAILABLE` hasta que esos datos se porten a PostgreSQL.
 
 ## Datos y auditoría local
 
@@ -235,6 +241,39 @@ No es una cadena de hashes, un log anclado ni una base de producción. No se
 auditan las vistas, no hay listado de casos y ningún planificador llama a
 `ReviewCases.expire_overdue()`. Ver
 [ADR 0001](docs/adr/0001-protected-review-cases-in-local-store.md).
+
+## Almacén PostgreSQL
+
+Con `GOVERNANCE_DATABASE_URL` en lugar de `GOVERNANCE_DATABASE` el servicio usa
+PostgreSQL 16 o superior. Configurar ambos falla. Q&A y revisión mantienen los
+mismos puertos y el mismo comportamiento HTTP; un fallo de almacenamiento deniega
+la salida. Recomendaciones y RAG todavía exigen `GOVERNANCE_DATABASE`.
+
+1. Crea los roles con `centinela-ops/production/governance/`. El rol de
+   ejecución solo tiene `SELECT` e `INSERT`.
+2. Aplica las migraciones con el rol migrador:
+   `GOVERNANCE_DATABASE_URL=<URL del migrador> python -m app.cli migrate`.
+3. Arranca el servicio con el rol de ejecución. Se niega a arrancar si faltan
+   migraciones o si el rol puede actualizar, borrar o truncar una tabla.
+
+Cada escritura añade en la misma transacción un evento a `audit_events` con
+`hash = sha256(prev_hash || cuerpo JSON canónico)`. Los eventos llevan metadatos,
+el `trace_id` de la petición y digests SHA-256 del contenido retenido, nunca el
+contenido. Los triggers rechazan `UPDATE`, `DELETE` y `TRUNCATE` incluso al dueño
+de la tabla.
+
+Con el rol de auditoría de solo lectura y `GOVERNANCE_AUDIT_CHECKPOINT_PATH`:
+
+- `python -m app.cli verify-audit` recalcula la cadena e informa la primera
+  secuencia rota (código de salida 1).
+- `python -m app.cli checkpoint-audit` guarda la cabeza de una cadena válida en
+  un archivo JSON lines. Guárdalo donde el servicio no pueda escribir: es la
+  referencia que revela una cadena reescrita o truncada.
+
+Límites: un superusuario aún puede desactivar los triggers; la cadena lo hace
+visible solo hasta el último punto de control. El contenido retenido se guarda
+en claro hasta AB#321. Ver
+[ADR 0008](docs/adr/0008-postgresql-audit-store-with-hash-chain.md).
 
 ## Uso sin HTTP
 
@@ -290,6 +329,10 @@ seguridad y revisión están en los
 [estándares de ingeniería](docs/engineering-standards.md). La CI usa
 Python 3.11, valida Compose y construye la imagen Docker; no despliega.
 
+Las pruebas de PostgreSQL llevan la marca `integration` y se ejecutan cuando
+`GOVERNANCE_TEST_POSTGRES_URL` apunta a un rol que puede crear roles y esquemas
+(la CI levanta uno). Sin esa variable se omiten.
+
 ## Contenedor
 
 Crea la red externa si no existe y levanta el servicio:
@@ -311,8 +354,9 @@ Work items de Azure Boards:
 - AB#240/241: casos de revisión protegidos (local).
 - AB#242, AB#244/245: vista, resolución y vencimiento de casos.
 - AB#248: verificación del token de administrador.
-- AB#217/218/236/237 y AB#258/260: base parcial; las tareas YAML y PostgreSQL
-  siguen abiertas.
+- AB#258/259/260: almacén PostgreSQL, roles, cadena de hashes y su
+  verificación (ADR 0008).
+- AB#217/218/236/237: base parcial; la tarea YAML sigue abierta.
 
 ## Publicación
 

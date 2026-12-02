@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from app.domain.fairness_monitor import MonitorPolicy
+from app.domain.qa import InvalidPolicyError
 from app.infrastructure.fairness_monitor_policy import load_monitor_policy
 
 POLICY = (
@@ -67,5 +68,6 @@ def test_rejects_duplicate_policy_field(tmp_path):
     path = tmp_path / "policy.json"
     path.write_text('{"window": 100, "window": 1}', encoding="utf-8")
 
-    with pytest.raises(ValueError, match="Duplicate policy field: window"):
+    with pytest.raises(InvalidPolicyError, match="Invalid policy file") as error:
         load_monitor_policy(path)
+    assert "Duplicate policy field: window" in str(error.value.__cause__)

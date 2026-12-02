@@ -1,11 +1,10 @@
-import json
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.domain.fairness_monitor import MonitorPolicy
-from app.infrastructure.json_policy_repository import unique_policy_fields
+from app.infrastructure.policy_files import read_policy_data
 
 
 class _PolicyDocument(BaseModel):
@@ -23,6 +22,5 @@ class _PolicyDocument(BaseModel):
 
 
 def load_monitor_policy(path: Path) -> tuple[str, MonitorPolicy]:
-    payload = json.loads(path.read_bytes(), object_pairs_hook=unique_policy_fields)
-    document = _PolicyDocument.model_validate(payload)
+    document = _PolicyDocument.model_validate(read_policy_data(path))
     return document.version, MonitorPolicy(**document.model_dump(exclude={"version"}))

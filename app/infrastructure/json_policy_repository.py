@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 from typing import TypeVar
 
@@ -6,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from app.domain.qa import InvalidPolicyError, QaPolicy
 from app.domain.rag import RagPolicy
+from app.infrastructure.policy_files import read_policy_data
 
 
 class _VersionedPolicyDocument(BaseModel):
@@ -28,25 +28,15 @@ def _load_policy(
     document_type: type[_VersionedPolicyDocument],
     policy_type: type[_Policy],
 ) -> _Policy:
-    text = path.read_text(encoding="utf-8")
+    payload = read_policy_data(path)
     try:
-        payload = json.loads(text, object_pairs_hook=unique_policy_fields)
         document = document_type.model_validate(payload)
         return policy_type(**document.model_dump())
-    except (ValidationError, ValueError, RecursionError) as error:
+    except (ValidationError, ValueError) as error:
         raise InvalidPolicyError(f"Invalid policy file: {path.name}") from error
 
 
-def unique_policy_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"Duplicate policy field: {key}")
-        result[key] = value
-    return result
-
-
-class JsonPolicyRepository:
+class PolicyFileRepository:
     def __init__(self, path: Path) -> None:
         self._path = path
 
@@ -54,9 +44,13 @@ class JsonPolicyRepository:
         return _load_policy(self._path, _PolicyDocument, QaPolicy)
 
 
-class JsonRagPolicyRepository:
+class RagPolicyFileRepository:
     def __init__(self, path: Path) -> None:
         self._path = path
 
     def load(self) -> RagPolicy:
         return _load_policy(self._path, _VersionedPolicyDocument, RagPolicy)
+
+
+JsonPolicyRepository = PolicyFileRepository
+JsonRagPolicyRepository = RagPolicyFileRepository

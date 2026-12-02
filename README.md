@@ -22,10 +22,9 @@ El servicio es un prototipo local. Funciona hoy:
 - Autenticación de administradores mediante `X-Admin-Token`.
 - Muestreo retrospectivo reproducible de entregas de Q&A.
 
-Pendiente: integración con gateway y frontend, políticas institucionales
-aprobadas y almacén de políticas YAML. El almacén PostgreSQL con cadena de
-hashes cubre Q&A y revisión; recomendaciones y RAG aún usan SQLite. Las
-políticas incluidas (`policies/*.json`) son borradores experimentales, no
+Pendiente: integración con gateway y frontend y políticas institucionales
+aprobadas. El almacén PostgreSQL con cadena de hashes cubre Q&A y revisión;
+recomendaciones y RAG aún usan SQLite. Las políticas incluidas (`policies/*.yaml` y su gemelo JSON) son borradores experimentales, no
 umbrales institucionales.
 
 ## Inicio rápido
@@ -75,18 +74,27 @@ contienen credenciales.
 | `REVIEW_WINDOW_MINUTES` | Plazo para resolver un caso (máx. 10080) | `1440` |
 | `QA_UPSTREAM_BASE_URL` | Origen de `search-service`; activa la Q&A gobernada | sin valor |
 | `QA_RELEASE_KEY` | Secreto aleatorio estable, ≥ 32 caracteres, igual en todas las instancias | sin valor |
-| `QA_POLICY_PATH` | Política de Q&A | `policies/search-qa-review.draft-1.json` |
+| `QA_POLICY_PATH` | Política de Q&A | `policies/search-qa-review.draft-1.yaml` |
+| `QA_SAMPLING_POLICY_PATH` | Política del muestreo retrospectivo | `policies/qa-retrospective-sampling.v1.yaml` |
 | `QA_TIMEOUT_SECONDS` | Tiempos de fase de httpx (máx. 120) | `30` |
 | `QA_RETAIN_SYNTHETIC_DELIVERIES` | Solo local: conserva cuerpos sintéticos para el muestreo | `false` |
 | `RECOMMENDER_UPSTREAM_BASE_URL` | Origen de `ethical-recommender-service` | sin valor |
 | `RECOMMENDER_HMAC_KEY` | Clave HMAC externa, ≥ 32 caracteres | sin valor |
-| `RECOMMENDER_POLICY_PATH` | Política de equidad | `policies/recommender-fairness.draft-3.json` |
+| `RECOMMENDER_POLICY_PATH` | Política de equidad | `policies/recommender-fairness.draft-3.yaml` |
 | `RECOMMENDER_MONITOR_POLICY_PATH` | Política del monitor por ventanas | sin valor |
 | `RECOMMENDER_TIMEOUT_SECONDS` | Tiempo máximo hacia el recomendador (máx. 120) | `30` |
 | `RAG_UPSTREAM_BASE_URL` | Origen de `rag-service`, sin ruta; activa el RAG gobernado | sin valor |
 | `RAG_RELEASE_KEY` | Secreto aleatorio estable, ≥ 32 caracteres, para los tokens de revisión RAG | sin valor |
-| `RAG_POLICY_PATH` | Política de RAG | `policies/rag-ask-review.draft-1.json` |
+| `RAG_POLICY_PATH` | Política de RAG | `policies/rag-ask-review.draft-1.yaml` |
 | `RAG_TIMEOUT_SECONDS` | Tiempo máximo hacia `rag-service` (máx. 120) | `60` |
+
+Las políticas vigentes están en YAML (`policies/*.yaml`, con sus hashes en
+`policies/SHA256SUMS.txt`). Los cargadores aceptan también el JSON equivalente,
+que se conserva junto a cada YAML con los mismos valores. Un documento YAML
+debe ser un único mapa con claves de texto únicas y valores directos, sin
+anclas ni etiquetas; las versiones numéricas van entre comillas (`'1'`).
+Cambiar el formato conserva la política validada y la instantánea guardada;
+cambiar un valor exige una versión nueva.
 
 Guarda las bases locales en el directorio ignorado `local/` y usa solo datos
 sintéticos.
@@ -125,7 +133,7 @@ Los contratos completos:
 
 Para activar el monitor en el prototipo local, configure
 `GOVERNANCE_RECOMMENDER_MONITOR_POLICY_PATH` con la ruta de una política
-versionada. El archivo `policies/recommender-monitor.draft-1.json` contiene
+versionada. El archivo `policies/recommender-monitor.draft-1.yaml` contiene
 valores provisionales para la referencia y los umbrales. El monitor conserva
 conteos, métricas y transiciones en SQLite y usa la revisión asíncrona existente.
 
@@ -311,7 +319,7 @@ from app.main import create_qa_assessor
 
 Path("local").mkdir(exist_ok=True)
 assessor = create_qa_assessor(
-    Path("policies/search-qa-review.draft-1.json"),
+    Path("policies/search-qa-review.draft-1.yaml"),
     Path("local/assessments.sqlite3"),
 )
 record = assessor.execute({"status": "error", "qa_pairs": []})

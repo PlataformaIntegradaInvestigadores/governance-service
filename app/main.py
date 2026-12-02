@@ -37,8 +37,8 @@ from app.infrastructure.admin_token_validator import (
 )
 from app.infrastructure.content_cipher import parse_content_keys
 from app.infrastructure.json_policy_repository import (
-    JsonPolicyRepository,
-    JsonRagPolicyRepository,
+    PolicyFileRepository,
+    RagPolicyFileRepository,
 )
 from app.infrastructure.postgres_store import (
     PostgresAssessmentRepository,
@@ -98,7 +98,7 @@ def _qa_assessor(
     policy_path: Path, assessments: AssessmentRepository
 ) -> RecordQaAssessment:
     return RecordQaAssessment(
-        JsonPolicyRepository(policy_path),
+        PolicyFileRepository(policy_path),
         assessments,
         assess_qa_response,
         retain_qa_content,
@@ -149,7 +149,7 @@ def create_rag_routes(
     return governed_rag.RagRouteDependencies(
         RagUpstream(str(settings.rag_upstream_base_url), settings.rag_timeout_seconds),
         RecordRagAssessment(
-            JsonRagPolicyRepository(settings.rag_policy_path),
+            RagPolicyFileRepository(settings.rag_policy_path),
             SqliteAssessmentRepository(settings.database),
         ),
         settings.rag_release_key.get_secret_value().encode(),

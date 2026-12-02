@@ -5,6 +5,7 @@ from fastapi.responses import JSONResponse
 from app.domain.qa_sampling import InsufficientDeliveriesError, QaSampleNotFoundError
 from app.domain.rag import InvalidRagCorrectionError
 from app.domain.resolution import (
+    InvalidRecommendationResolutionError,
     InvalidReviewModificationError,
     JustificationRequiredError,
     ReviewCaseAlreadyResolvedError,
@@ -31,6 +32,7 @@ _ERRORS: dict[type[Exception], tuple[int, str]] = {
     ReviewCaseAlreadyResolvedError: (409, "CASE_ALREADY_RESOLVED"),
     ReviewCaseExpiredError: (409, "CASE_EXPIRED"),
     JustificationRequiredError: (422, "JUSTIFICATION_REQUIRED"),
+    InvalidRecommendationResolutionError: (422, "INVALID_RECOMMENDATION_RESOLUTION"),
     InvalidRagCorrectionError: (422, "INVALID_RAG_CORRECTION"),
     InvalidReviewModificationError: (422, "INVALID_REQUEST"),
     RequestValidationError: (422, "INVALID_REQUEST"),
@@ -48,6 +50,7 @@ def _error_response(request: Request, error: Exception) -> JSONResponse:
             "/api/v1/supervisors/",
             "/api/v1/review-cases/",
             "/api/v1/qa-samples/",
+            "/api/v1/governed/recommender/",
             "/api/v1/governed/rag/",
         )
     ):

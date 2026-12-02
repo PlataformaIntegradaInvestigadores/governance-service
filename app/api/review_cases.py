@@ -1,3 +1,4 @@
+import json
 from dataclasses import asdict
 from typing import Annotated, Literal
 
@@ -20,7 +21,11 @@ from app.domain.resolution import (
     ReviewOutcome,
     ReviewResolution,
 )
-from app.domain.review import RetainedQaContent, RetainedQaPair
+from app.domain.review import (
+    RetainedQaContent,
+    RetainedQaPair,
+    RetainedRecommendation,
+)
 from app.domain.supervision import Supervisor
 
 router = APIRouter(prefix="/review-cases", tags=["Review cases"])
@@ -53,6 +58,10 @@ class ResolutionRequest(BaseModel):
         | None
     ) = None
     qa_pairs: list[_Pair] | None = Field(default=None, min_length=1, max_length=50)
+    retained_ranks: list[Annotated[int, Field(strict=True, gt=0)]] | None = Field(
+        default=None, min_length=1, max_length=1000
+    )
+
     answer_text: _Text | None = None
 
     @field_validator("answer_text")
@@ -64,9 +73,11 @@ class ResolutionRequest(BaseModel):
 
     @model_validator(mode="after")
     def content_only_for_modify(self) -> "ResolutionRequest":
-        supplied = sum(value is not None for value in (self.qa_pairs, self.answer_text))
-        expected = 1 if self.outcome == "modify" else 0
-        if supplied != expected:
+        supplied = sum(
+            value is not None
+            for value in (self.qa_pairs, self.retained_ranks, self.answer_text)
+        )
+        if supplied != (self.outcome == "modify"):
             raise ValueError("Modify requires exactly one correction")
         return self
 
@@ -97,10 +108,28 @@ def _resolution(resolution: ReviewResolution) -> dict:
             else None
         ),
         "justification": resolution.justification,
+        **(
+            {
+                "proposed_outcome": resolution.proposed_outcome.value,
+                "departed_from_plan": resolution.departed_from_plan,
+            }
+            if resolution.proposed_outcome is not None
+            else {}
+        ),
     }
 
 
-def _review_content(case_content: RetainedRagContent | RetainedQaContent) -> dict:
+def _review_content(
+    case_content: RetainedQaContent | RetainedRecommendation | RetainedRagContent,
+) -> dict:
+    if isinstance(case_content, RetainedRecommendation):
+        return {
+            "recommendation": json.loads(case_content.response_json),
+            "review_plan": {
+                "outcome": case_content.permitted_outcome,
+                "retained_ranks": list(case_content.allowed_ranks),
+            },
+        }
     if isinstance(case_content, RetainedRagContent):
         cited, unresolved = case_content.citations()
         return {
@@ -163,6 +192,7 @@ def resolve_case(
         ReviewOutcome(body.outcome),
         body.justification,
         pairs,
+        tuple(body.retained_ranks) if body.retained_ranks is not None else None,
         modified_rag_answer=body.answer_text,
     )
     response.status_code = 201 if result.created else 200

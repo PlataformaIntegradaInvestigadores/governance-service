@@ -30,14 +30,14 @@ def _load_policy(
 ) -> _Policy:
     text = path.read_text(encoding="utf-8")
     try:
-        payload = json.loads(text, object_pairs_hook=_unique_object)
+        payload = json.loads(text, object_pairs_hook=unique_policy_fields)
         document = document_type.model_validate(payload)
         return policy_type(**document.model_dump())
     except (ValidationError, ValueError, RecursionError) as error:
         raise InvalidPolicyError(f"Invalid policy file: {path.name}") from error
 
 
-def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+def unique_policy_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     result: dict[str, object] = {}
     for key, value in pairs:
         if key in result:

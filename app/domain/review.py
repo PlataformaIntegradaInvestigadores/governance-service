@@ -1,7 +1,10 @@
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from datetime import datetime
 
 from app.domain.qa import RecordedAssessment, Verdict
+from app.domain.rag import RetainedRagContent
 
 
 class ReviewCaseIntegrityError(ValueError):
@@ -43,7 +46,20 @@ class ReviewCase:
     case_id: str
     assessment_id: str
     created_at: datetime
-    content: RetainedQaContent
+    content: RetainedQaContent | RetainedRecommendation | RetainedRagContent
+
+
+@dataclass(frozen=True, repr=False)
+class RetainedRecommendation:
+    response_json: str
+    allowed_ranks: tuple[int, ...]
+    permitted_outcome: str
+    require_rejection_justification: bool
+
+
+@dataclass(frozen=True)
+class RecommendationSelection:
+    ranks: tuple[int, ...]
 
 
 def require_review_case_link(

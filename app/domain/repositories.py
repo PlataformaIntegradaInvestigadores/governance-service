@@ -5,12 +5,17 @@ from typing import Protocol
 from app.domain.audit import AuditCheckpoint, AuditEvent
 from app.domain.qa import QaPolicy, RecordedAssessment
 from app.domain.qa_sampling import QaSample
+from app.domain.rag import RagPolicy
 from app.domain.resolution import ReviewResolution
 from app.domain.review import ReviewCase
 
 
 class PolicyRepository(Protocol):
     def load(self) -> QaPolicy: ...
+
+
+class RagPolicyRepository(Protocol):
+    def load(self) -> RagPolicy: ...
 
 
 class QaSampleRepository(Protocol):

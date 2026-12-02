@@ -112,6 +112,7 @@ Todas las rutas cuelgan de `/api/v1`. Las de administrador exigen la cabecera
 | `GET /governed/rag/reviews/{review_id}` | Solicitante (token de revisión) | Consultar una respuesta RAG retenida |
 | `GET /supervisors/me` | Administrador | Comprobar el token (`{"role": "admin"}`) |
 | `GET /review-cases/{case_id}` | Administrador | Ver un caso retenido |
+| `GET /assessments/{assessment_id}/explanation` | Administrador | Explicar una decisión registrada |
 | `POST /review-cases/{case_id}/resolution` | Administrador | Aprobar, modificar o rechazar un caso |
 | `POST /qa-samples/` | Administrador | Crear una muestra retrospectiva |
 | `GET /qa-samples/{sample_id}` | Administrador | Leer una muestra |
@@ -126,6 +127,7 @@ Los contratos completos:
 - [Recomendaciones gobernadas](docs/contracts/ethical-recommender-recommend.v1.md)
 - [RAG gobernado](docs/contracts/rag-ask.v1.md)
 - [Muestreo retrospectivo](docs/contracts/qa-samples-v1.md)
+- [Explicación de decisiones](docs/contracts/decision-explanation.v1.md)
 
 Para activar el monitor en el prototipo local, configure
 `GOVERNANCE_RECOMMENDER_MONITOR_POLICY_PATH` con la ruta de una política
@@ -214,6 +216,18 @@ Reglas de resolución (`approve`, `modify` o `reject`):
   se repite la misma petición).
 
 Ver [ADR 0003](docs/adr/0003-final-review-resolutions-with-expiry.md).
+
+### Explicación de una decisión
+
+`GET /assessments/{assessment_id}/explanation` devuelve al administrador el
+expediente de una decisión registrada: veredicto original, códigos de razón,
+política con sus parámetros, parámetros aplicados cuando se registraron y la
+evidencia del caso protegido mientras se conserve. Usa la decisión original,
+aunque después se resuelva la revisión o cambie la versión de la política.
+Detalle en el [contrato de explicación](docs/contracts/decision-explanation.v1.md).
+Por ahora la explicación lee el almacén SQLite (`DATABASE`), como el RAG y el
+recomendador. Con solo `DATABASE_URL` (PostgreSQL) la ruta responde
+`EXPLANATION_UNAVAILABLE` hasta que esos datos se porten a PostgreSQL.
 
 ## Datos y auditoría local
 

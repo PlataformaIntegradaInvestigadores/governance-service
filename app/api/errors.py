@@ -2,6 +2,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from app.domain.explanation import AssessmentNotFoundError, ExplanationUnavailableError
 from app.domain.qa_sampling import InsufficientDeliveriesError, QaSampleNotFoundError
 from app.domain.rag import InvalidRagCorrectionError
 from app.domain.resolution import (
@@ -28,6 +29,7 @@ _ERRORS: dict[type[Exception], tuple[int, str]] = {
     AuthenticationError: (401, "AUTHENTICATION_REQUIRED"),
     AdminTokenRejectedError: (403, "ADMIN_TOKEN_REJECTED"),
     ReviewCaseNotFoundError: (404, "CASE_NOT_FOUND"),
+    AssessmentNotFoundError: (404, "ASSESSMENT_NOT_FOUND"),
     QaSampleNotFoundError: (404, "QA_SAMPLE_NOT_FOUND"),
     InsufficientDeliveriesError: (409, "INSUFFICIENT_QA_DELIVERIES"),
     ProtectedContentUnavailableError: (410, "CONTENT_EXPIRED"),
@@ -40,6 +42,7 @@ _ERRORS: dict[type[Exception], tuple[int, str]] = {
     RequestValidationError: (422, "INVALID_REQUEST"),
     AdminVerifierUnavailableError: (503, "ADMIN_VERIFIER_UNAVAILABLE"),
     SupervisionNotConfiguredError: (503, "SUPERVISION_NOT_CONFIGURED"),
+    ExplanationUnavailableError: (503, "EXPLANATION_UNAVAILABLE"),
 }
 
 
@@ -52,6 +55,7 @@ def _error_response(request: Request, error: Exception) -> JSONResponse:
             "/api/v1/supervisors/",
             "/api/v1/review-cases/",
             "/api/v1/qa-samples/",
+            "/api/v1/assessments/",
             "/api/v1/governed/recommender/",
             "/api/v1/governed/rag/",
         )

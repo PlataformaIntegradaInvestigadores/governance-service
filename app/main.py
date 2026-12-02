@@ -9,6 +9,7 @@ from fastapi.openapi.utils import get_openapi
 
 from app import __version__
 from app.api import (
+    decision_explanations,
     governed_qa,
     governed_rag,
     governed_recommender,
@@ -18,6 +19,7 @@ from app.api import (
 )
 from app.api.errors import register_error_handlers
 from app.api.routes import health_router, router
+from app.application.explain_decision import ExplainDecision
 from app.application.record_qa_assessment import RecordQaAssessment
 from app.application.record_rag_assessment import RecordRagAssessment
 from app.application.resolve_review import ReviewCases
@@ -130,6 +132,15 @@ def create_review_cases(
     )
 
 
+def create_decision_explainer(settings: Settings) -> ExplainDecision | None:
+    if settings.database is None:
+        return None
+    assessments = SqliteAssessmentRepository(settings.database)
+    return ExplainDecision(
+        assessments, SqliteReviewCaseRepository(settings.database), assessments
+    )
+
+
 def create_rag_routes(
     settings: Settings,
 ) -> governed_rag.RagRouteDependencies | None:
@@ -161,6 +172,7 @@ def create_app(
     application.state.rag = rag if rag is not None else create_rag_routes(settings)
     application.state.authorize_supervisor = create_supervisor_authorizer(settings)
     application.state.review_cases = create_review_cases(settings, storage)
+    application.state.decision_explainer = create_decision_explainer(settings)
     application.state.qa_upstream = None
     application.state.qa_release_key = None
     application.state.qa_deliveries = None
@@ -191,6 +203,7 @@ def create_app(
     application.include_router(router, prefix="/api/v1")
     application.include_router(supervisors.router, prefix="/api/v1")
     application.include_router(review_cases.router, prefix="/api/v1")
+    application.include_router(decision_explanations.router, prefix="/api/v1")
     application.include_router(governed_qa.router, prefix="/api/v1")
     application.include_router(governed_recommender.router, prefix="/api/v1")
     application.include_router(governed_rag.router, prefix="/api/v1")

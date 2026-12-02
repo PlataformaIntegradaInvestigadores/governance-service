@@ -67,6 +67,8 @@ contienen credenciales.
 | `DATABASE` | Archivo SQLite escribible; requerido por revisión, Q&A, recomendaciones y RAG | sin valor |
 | `DATABASE_URL` | PostgreSQL (URL libpq) en lugar de `DATABASE`; no admite ambos | sin valor |
 | `AUDIT_CHECKPOINT_PATH` | Archivo de puntos de control de la cadena de auditoría | sin valor |
+| `CONTENT_KEYS` | Claves de cifrado del contenido protegido (`id:base64,...`); requerido con `DATABASE_URL` | sin valor |
+| `CONTENT_RETENTION_DAYS` | Días que se conserva el contenido protegido en PostgreSQL | `30` |
 | `ADMIN_VERIFIER_BASE_URL` | Origen interno de `search-service` que valida tokens | sin valor |
 | `ADMIN_VERIFIER_TIMEOUT_SECONDS` | Tiempo máximo de validación (máx. 30) | `3` |
 | `REVIEW_WINDOW_MINUTES` | Plazo para resolver un caso (máx. 10080) | `1440` |
@@ -279,9 +281,32 @@ Con el rol de auditoría de solo lectura y `GOVERNANCE_AUDIT_CHECKPOINT_PATH`:
   referencia que revela una cadena reescrita o truncada.
 
 Límites: un superusuario aún puede desactivar los triggers; la cadena lo hace
-visible solo hasta el último punto de control. El contenido retenido se guarda
-en claro hasta AB#321. Ver
+visible solo hasta el último punto de control. Ver
 [ADR 0008](docs/adr/0008-postgresql-audit-store-with-hash-chain.md).
+
+### Contenido cifrado y retención
+
+PostgreSQL guarda el contenido retenido (casos de revisión, justificaciones,
+contenido modificado, entregas retenidas y decisiones de muestra) solo en
+`protected_content`, cifrado con AES-256-GCM. Los registros auditados guardan
+únicamente el SHA-256.
+
+- `GOVERNANCE_CONTENT_KEYS`: `id:base64key[,id:base64key...]` con claves de 32
+  bytes, tomadas de los secretos del despliegue. Es obligatoria con
+  `GOVERNANCE_DATABASE_URL`. La primera clave cifra y todas las listadas
+  descifran, así que una clave rotada sigue en la lista hasta que vence su
+  contenido.
+- `GOVERNANCE_CONTENT_RETENTION_DAYS` (30 por defecto) debe superar el plazo de
+  revisión.
+- `python -m app.cli purge-expired`, con el rol de ejecución, borra el contenido
+  vencido y registra un evento `protected_content.purged` por fila. La consulta
+  de un caso purgado se deniega (403); las demás rutas responden 410
+  `CONTENT_EXPIRED`.
+
+El rol de ejecución solo puede borrar filas vencidas de `protected_content`; un
+trigger hace cumplir el plazo. Perder las claves deja ilegible el contenido, no
+los registros de auditoría. El prototipo SQLite guarda el contenido en claro. Ver
+[ADR 0010](docs/adr/0010-encrypted-protected-content-with-retention.md).
 
 ## Uso sin HTTP
 
@@ -359,7 +384,8 @@ Work items de Azure Boards:
 
 - AB#221–224: PBI, arranque, workflows y contenedor.
 - AB#230/231: evaluación de políticas y pruebas.
-- AB#240/241: casos de revisión protegidos (local).
+- AB#240/241: casos de revisión protegidos; en PostgreSQL se cifran y se
+  purgan al vencer la retención (AB#321, ADR 0010).
 - AB#242, AB#244/245: vista, resolución y vencimiento de casos.
 - AB#248: verificación del token de administrador.
 - AB#258/259/260: almacén PostgreSQL, roles, cadena de hashes y su

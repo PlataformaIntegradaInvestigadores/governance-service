@@ -380,6 +380,25 @@ docker compose up -d --build
 Compose publica solo en loopback, ejecuta como usuario no root, elimina
 capacidades y monta el sistema de archivos en solo lectura.
 
+Compose pasa al contenedor todo el `.env` del directorio (Compose 2.24 o
+posterior). Sin ese archivo el servicio arranca, pero Q&A, RAG, recomendaciones
+y revisión responden 403 o 503 porque no tienen almacén ni servicios. En staging:
+
+1. Crea `/opt/centinela/governance-service/.env` en el servidor, fuera de Git,
+   con `GOVERNANCE_ENVIRONMENT=staging`, `GOVERNANCE_DATABASE_URL` (rol de
+   ejecución), `GOVERNANCE_CONTENT_KEYS`, `GOVERNANCE_ADMIN_VERIFIER_BASE_URL` y,
+   por caso, su origen y su clave: `QA_UPSTREAM_BASE_URL` y `QA_RELEASE_KEY`,
+   `RAG_UPSTREAM_BASE_URL` y `RAG_RELEASE_KEY`, `RECOMMENDER_UPSTREAM_BASE_URL` y
+   `RECOMMENDER_HMAC_KEY`. Usa los nombres de red de `centinela-net`.
+2. Antes de cada despliegue que traiga una migración, aplícala con el rol
+   migrador (sección PostgreSQL). El servicio no arranca con migraciones
+   pendientes y el despliegue revierte al commit anterior.
+3. Tras desplegar, `GET /api/v1/status` debe responder `governance_enabled: true`.
+   Ese campo solo refleja el Q&A; RAG y recomendaciones se prueban con una consulta.
+
+El sistema de archivos es de solo lectura: en contenedor usa `DATABASE_URL`, no
+`DATABASE`. Restringe el `.env` del servidor al usuario que despliega (`chmod 600`).
+
 ## Trazabilidad
 
 Work items de Azure Boards:

@@ -88,4 +88,4 @@ also change. Checkpoints are as frequent as the job that writes them.
 - Integration tests need `GOVERNANCE_TEST_POSTGRES_URL`; CI provides a
   PostgreSQL service. Without it, those tests are skipped locally.
 - The recommender storage on `feature/recommender-fairness-monitor` must be
-  ported to this store when it reaches `develop`.
+  ported to this store when it reaches `develop`. Done in ADR 0012.

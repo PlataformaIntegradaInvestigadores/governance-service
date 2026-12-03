@@ -1,5 +1,4 @@
 import hmac
-import sqlite3
 from dataclasses import asdict, dataclass, field
 from typing import Annotated
 from uuid import UUID
@@ -14,6 +13,7 @@ from app.domain.qa import Verdict
 from app.domain.rag import RetainedRagContent
 from app.domain.resolution import RELEASING_OUTCOMES, ReviewCaseNotFoundError
 from app.infrastructure.rag_upstream import RagUpstream
+from app.infrastructure.storage_errors import STORAGE_ERRORS
 
 router = APIRouter(prefix="/governed/rag", tags=["Governed RAG"])
 _bearer = HTTPBearer(auto_error=False)
@@ -89,7 +89,7 @@ def ask(request: Request, payload: AskRequest) -> JSONResponse:
     )
     try:
         record = rag.assessor.execute(content)
-    except (OSError, ValueError, sqlite3.Error):
+    except (OSError, ValueError, *STORAGE_ERRORS):
         return _denied(request)
     if content is not None and record.assessment.verdict is Verdict.ALLOW:
         return _deliver(content)
@@ -124,7 +124,7 @@ def review_status(
         return _denied(request)
     try:
         view = state.review_cases.view(str(review_id))
-    except (OSError, ReviewCaseNotFoundError, ValueError, sqlite3.Error):
+    except (OSError, ReviewCaseNotFoundError, ValueError, *STORAGE_ERRORS):
         return _denied(request)
     if view.expired or not isinstance(view.case.content, RetainedRagContent):
         return _denied(request)

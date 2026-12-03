@@ -91,11 +91,11 @@ class Settings(BaseSettings):
         ):
             raise ValueError("Governed Q&A requires a database and a release key")
         if self.recommender_upstream_base_url is not None and (
-            self.database is None or self.recommender_hmac_key is None
+            not self.has_store or self.recommender_hmac_key is None
         ):
             raise ValueError("Governed recommendations require a database and HMAC key")
         if self.rag_upstream_base_url is not None and (
-            self.database is None or self.rag_release_key is None
+            not self.has_store or self.rag_release_key is None
         ):
             raise ValueError("Governed RAG requires a database and a release key")
         return self

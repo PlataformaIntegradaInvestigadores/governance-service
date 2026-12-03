@@ -1,6 +1,5 @@
 import hmac
 import json
-import sqlite3
 from collections import Counter
 from datetime import UTC, datetime
 from typing import Annotated
@@ -25,6 +24,7 @@ from app.infrastructure.recommender_response import (
     load_recommender_policy,
     retain_recommendation,
 )
+from app.infrastructure.storage_errors import STORAGE_ERRORS
 
 router = APIRouter(prefix="/governed/recommender", tags=["Governed recommendations"])
 _bearer = HTTPBearer(auto_error=False)
@@ -188,7 +188,7 @@ def recommend(
         else:
             record, case = build(False)
             repository.save(record, case, audit)
-    except (OSError, RecursionError, ValueError, sqlite3.Error):
+    except (OSError, RecursionError, ValueError, *STORAGE_ERRORS):
         return _denied(request)
     if assessment.verdict == "client_error":
         return Response(
@@ -250,5 +250,5 @@ def review_status(
                 "metrics_describe_original": True,
             }
         return JSONResponse(document, headers=_NO_STORE)
-    except (ReviewCaseNotFoundError, ValueError, sqlite3.Error):
+    except (ReviewCaseNotFoundError, ValueError, *STORAGE_ERRORS):
         return _denied(request)

@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.application.explain_decision import ExplainDecision
 from app.core.config import Settings
+from app.domain.resolution import ProtectedContentUnavailableError
 from app.domain.review import RetainedQaContent, RetainedQaPair
 from app.infrastructure.sqlite_assessment_repository import (
     SqliteAssessmentRepository,
@@ -160,12 +161,18 @@ def test_unavailable_explanation_hides_driver_details(setup, respx_mock):
         assert _PRIVATE_ANSWER not in result.text
 
 
-def test_removed_case_leaves_decision_and_omits_evidence(setup, respx_mock):
+def _purged(_case_id):
+    raise ProtectedContentUnavailableError("Content removed by retention")
+
+
+# SQLite drops the case row; PostgreSQL keeps it and purges only the content.
+@pytest.mark.parametrize("get_case", [lambda _: None, _purged])
+def test_removed_case_leaves_decision_and_omits_evidence(setup, respx_mock, get_case):
     respx_mock.get(_VERIFIER).respond(204)
     record = setup.assessor.execute(_BODY)
     setup.client.app.state.decision_explainer = ExplainDecision(
         SimpleNamespace(get=lambda _: record),
-        SimpleNamespace(get=lambda _: None),
+        SimpleNamespace(get=get_case),
         _NO_APPLIED,
     )
 

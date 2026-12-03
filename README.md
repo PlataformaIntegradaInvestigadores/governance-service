@@ -23,8 +23,8 @@ El servicio es un prototipo local. Funciona hoy:
 - Muestreo retrospectivo reproducible de entregas de Q&A.
 
 Pendiente: integración con gateway y frontend y políticas institucionales
-aprobadas. El almacén PostgreSQL con cadena de hashes cubre Q&A y revisión;
-recomendaciones y RAG aún usan SQLite. Las políticas incluidas (`policies/*.yaml` y su gemelo JSON) son borradores experimentales, no
+aprobadas. El almacén PostgreSQL con cadena de hashes cubre Q&A, revisión,
+recomendaciones, RAG y explicaciones. Las políticas incluidas (`policies/*.yaml` y su gemelo JSON) son borradores experimentales, no
 umbrales institucionales.
 
 ## Inicio rápido
@@ -227,9 +227,8 @@ política con sus parámetros, parámetros aplicados cuando se registraron y la
 evidencia del caso protegido mientras se conserve. Usa la decisión original,
 aunque después se resuelva la revisión o cambie la versión de la política.
 Detalle en el [contrato de explicación](docs/contracts/decision-explanation.v1.md).
-Por ahora la explicación lee el almacén SQLite (`DATABASE`), como el RAG y el
-recomendador. Con solo `DATABASE_URL` (PostgreSQL) la ruta responde
-`EXPLANATION_UNAVAILABLE` hasta que esos datos se porten a PostgreSQL.
+Funciona con SQLite (`DATABASE`) y con PostgreSQL (`DATABASE_URL`). Si la
+retención ya borró el contenido del caso, la explicación sale sin evidencia.
 
 ## Datos y auditoría local
 
@@ -255,9 +254,12 @@ auditan las vistas, no hay listado de casos y ningún planificador llama a
 ## Almacén PostgreSQL
 
 Con `GOVERNANCE_DATABASE_URL` en lugar de `GOVERNANCE_DATABASE` el servicio usa
-PostgreSQL 16 o superior. Configurar ambos falla. Q&A y revisión mantienen los
-mismos puertos y el mismo comportamiento HTTP; un fallo de almacenamiento deniega
-la salida. Recomendaciones y RAG todavía exigen `GOVERNANCE_DATABASE`.
+PostgreSQL 16 o superior. Configurar ambos falla. Q&A, revisión,
+recomendaciones, RAG y explicaciones mantienen los mismos puertos y el mismo
+comportamiento HTTP; un fallo de almacenamiento deniega la salida. La migración
+`0003` añade la evidencia del recomendador y las observaciones del monitor de
+equidad, ambas de solo anexado y encadenadas en `audit_events`. Ver
+[ADR 0012](docs/adr/0012-recommender-and-rag-on-postgresql.md).
 
 1. Crea los roles con `centinela-ops/production/governance/`. El rol de
    ejecución solo tiene `SELECT` e `INSERT`.

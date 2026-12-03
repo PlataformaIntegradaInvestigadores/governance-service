@@ -393,8 +393,10 @@ y revisión responden 403 o 503 porque no tienen almacén ni servicios. En stagi
 2. Antes de cada despliegue que traiga una migración, aplícala con el rol
    migrador (sección PostgreSQL). El servicio no arranca con migraciones
    pendientes y el despliegue revierte al commit anterior.
-3. Tras desplegar, `GET /api/v1/status` debe responder `governance_enabled: true`.
-   Ese campo solo refleja el Q&A; RAG y recomendaciones se prueban con una consulta.
+3. Tras desplegar, `GET /api/v1/status` debe responder `true` en cada caso de
+   `cases` (`qa`, `rag`, `recommender` y `review`). El campo dice qué rutas
+   están configuradas, sin orígenes ni claves; no prueba que el servicio de IA
+   responda.
 
 El sistema de archivos es de solo lectura: en contenedor usa `DATABASE_URL`, no
 `DATABASE`. Restringe el `.env` del servidor al usuario que despliega (`chmod 600`).

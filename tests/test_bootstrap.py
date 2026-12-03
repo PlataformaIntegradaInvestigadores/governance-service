@@ -34,6 +34,34 @@ def test_status_does_not_claim_governance():
     assert response.status_code == 200
     assert response.json()["stage"] == "bootstrap"
     assert response.json()["governance_enabled"] is False
+    assert response.json()["cases"] == {
+        "qa": False,
+        "rag": False,
+        "recommender": False,
+        "review": False,
+    }
+
+
+def test_status_reports_each_configured_case(tmp_path):
+    key = "synthetic-key-material-for-status-0001"
+    status = make_client(
+        database=tmp_path / "governance.sqlite3",
+        admin_verifier_base_url="http://search.test",
+        qa_upstream_base_url="http://search.test",
+        qa_release_key=key,
+        rag_upstream_base_url="http://rag.test",
+        rag_release_key=key,
+        recommender_upstream_base_url="http://recommender.test",
+        recommender_hmac_key=key,
+    ).get("/api/v1/status")
+
+    assert status.json()["cases"] == {
+        "qa": True,
+        "rag": True,
+        "recommender": True,
+        "review": True,
+    }
+    assert "test" not in status.text
 
 
 def test_openapi_is_cached_and_excludes_health():

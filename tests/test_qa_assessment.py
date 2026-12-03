@@ -107,6 +107,39 @@ def test_unusable_pair_counts_are_denied(response, policy, count, reason):
 
 
 @pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"status": "error", "source_docs": []}, "UPSTREAM_GENERATION_FAILED"),
+        ({"error": "Provider failed", "qa_pairs": []}, "UPSTREAM_GENERATION_FAILED"),
+        ({"status": "partial", "qa_pairs": [], "source_docs": []}, "NO_VALID_PAIRS"),
+        (
+            {
+                "status": "partial",
+                "qa_pairs": [{"question": "Q", "answer": "A"}] * 4,
+                "source_docs": [{"article_id": None}],
+            },
+            "UNEXPECTED_PAIR_COUNT",
+        ),
+    ],
+)
+def test_denial_records_only_the_prevailing_rule(response, policy, changes, reason):
+    """decision-explanation.v1: a denial's codes are not cumulative."""
+    response.update(changes)
+    result = assess_qa_response(response, policy)
+    assert result.verdict == Verdict.DENY
+    assert result.reason_codes == (reason,)
+
+
+def test_retention_records_every_applicable_condition(response, policy):
+    response.update(status="partial", source_docs=[{"article_id": None}])
+    assert assess_qa_response(response, policy).reason_codes == (
+        "HUMAN_REVIEW_REQUIRED",
+        "PARTIAL_GENERATION",
+        "SOURCE_EVIDENCE_INCOMPLETE",
+    )
+
+
+@pytest.mark.parametrize(
     "payload",
     [
         None,

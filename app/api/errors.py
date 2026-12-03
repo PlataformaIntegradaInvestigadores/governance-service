@@ -19,6 +19,7 @@ from app.domain.supervision import (
     AdminVerifierUnavailableError,
     AuthenticationError,
 )
+from app.infrastructure.content_cipher import ContentKeyUnavailableError
 
 
 class SupervisionNotConfiguredError(Exception):
@@ -43,6 +44,8 @@ _ERRORS: dict[type[Exception], tuple[int, str]] = {
     AdminVerifierUnavailableError: (503, "ADMIN_VERIFIER_UNAVAILABLE"),
     SupervisionNotConfiguredError: (503, "SUPERVISION_NOT_CONFIGURED"),
     ExplanationUnavailableError: (503, "EXPLANATION_UNAVAILABLE"),
+    # A missing or retired key is a configuration fault, not lost content.
+    ContentKeyUnavailableError: (503, "CONTENT_KEY_UNAVAILABLE"),
 }
 
 

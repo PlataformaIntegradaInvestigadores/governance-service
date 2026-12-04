@@ -24,10 +24,19 @@ def health() -> dict:
 
 @router.get("/status", tags=["Service"])
 def status(request: Request) -> dict:
-    enabled = request.app.state.qa_upstream is not None
+    state = request.app.state
+    enabled = state.qa_upstream is not None
     return {
         "service": "governance-service",
         "version": __version__,
         "stage": "governed-qa" if enabled else "bootstrap",
         "governance_enabled": enabled,
+        # Which governed paths are wired, without origins or keys: a deploy check.
+        "cases": {
+            "qa": enabled,
+            "rag": state.rag is not None,
+            "recommender": state.recommender_upstream is not None,
+            "review": state.review_cases is not None
+            and state.authorize_supervisor is not None,
+        },
     }

@@ -5,20 +5,29 @@ from app.domain.audit import (
     AuditChainBrokenError,
     AuditCheckpoint,
     ChainReport,
-    verify_chain,
+    verify_audit,
 )
-from app.domain.repositories import AuditCheckpointRepository, AuditEventRepository
+from app.domain.repositories import (
+    AuditCheckpointRepository,
+    AuditedRecordRepository,
+    AuditEventRepository,
+)
 
 
 class VerifyAuditChain:
     def __init__(
-        self, events: AuditEventRepository, checkpoints: AuditCheckpointRepository
+        self,
+        events: AuditEventRepository,
+        checkpoints: AuditCheckpointRepository,
+        records: AuditedRecordRepository | None = None,
     ) -> None:
         self._events = events
         self._checkpoints = checkpoints
+        self._records = records
 
     def execute(self) -> ChainReport:
-        return verify_chain(self._events.events(), self._checkpoints.load())
+        records = self._records.records() if self._records is not None else None
+        return verify_audit(self._events.events(), self._checkpoints.load(), records)
 
 
 class RecordAuditCheckpoint:
@@ -29,14 +38,17 @@ class RecordAuditCheckpoint:
         events: AuditEventRepository,
         checkpoints: AuditCheckpointRepository,
         clock: Callable[[], datetime],
+        records: AuditedRecordRepository | None = None,
     ) -> None:
         self._events = events
         self._checkpoints = checkpoints
         self._clock = clock
+        self._records = records
 
     def execute(self) -> AuditCheckpoint | None:
         stored = self._checkpoints.load()
-        report = verify_chain(self._events.events(), stored)
+        records = self._records.records() if self._records is not None else None
+        report = verify_audit(self._events.events(), stored, records)
         if not report.valid:
             raise AuditChainBrokenError(report)
         if report.head_seq == 0 or (stored and stored[-1].seq == report.head_seq):

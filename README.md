@@ -23,8 +23,8 @@ El servicio es un prototipo local. Funciona hoy:
 - Muestreo retrospectivo reproducible de entregas de Q&A.
 
 Pendiente: integración con gateway y frontend y políticas institucionales
-aprobadas. El almacén PostgreSQL con cadena de hashes cubre Q&A y revisión;
-recomendaciones y RAG aún usan SQLite. Las políticas incluidas (`policies/*.yaml` y su gemelo JSON) son borradores experimentales, no
+aprobadas. El almacén PostgreSQL con cadena de hashes cubre Q&A, revisión,
+recomendaciones, RAG y explicaciones. Las políticas incluidas (`policies/*.yaml` y su gemelo JSON) son borradores experimentales, no
 umbrales institucionales.
 
 ## Inicio rápido
@@ -225,6 +225,10 @@ Reglas de resolución (`approve`, `modify` o `reject`):
   vencimiento y recibe 409 `CASE_EXPIRED`; la salida vencida nunca se libera.
 - Otros errores: 404 `CASE_NOT_FOUND`, 422 `JUSTIFICATION_REQUIRED` o
   `INVALID_REQUEST`. Los cuerpos de error solo traen `code` y `trace_id`.
+- Si el contenido guardado de un caso ya no coincide con su digest (por
+  ejemplo, un texto cifrado alterado), el servicio responde 500
+  `INTEGRITY_CHECK_FAILED` y no libera nada. Ver
+  [ADR 0013](docs/adr/0013-audited-records-checked-against-their-events.md).
 - Las vistas usan `Cache-Control: no-store` y la creación responde 201 (200 si
   se repite la misma petición).
 
@@ -238,9 +242,8 @@ política con sus parámetros, parámetros aplicados cuando se registraron y la
 evidencia del caso protegido mientras se conserve. Usa la decisión original,
 aunque después se resuelva la revisión o cambie la versión de la política.
 Detalle en el [contrato de explicación](docs/contracts/decision-explanation.v1.md).
-Por ahora la explicación lee el almacén SQLite (`DATABASE`), como el RAG y el
-recomendador. Con solo `DATABASE_URL` (PostgreSQL) la ruta responde
-`EXPLANATION_UNAVAILABLE` hasta que esos datos se porten a PostgreSQL.
+Funciona con SQLite (`DATABASE`) y con PostgreSQL (`DATABASE_URL`). Si la
+retención ya borró el contenido del caso, la explicación sale sin evidencia.
 
 ## Datos y auditoría local
 
@@ -266,9 +269,12 @@ auditan las vistas, no hay listado de casos y ningún planificador llama a
 ## Almacén PostgreSQL
 
 Con `GOVERNANCE_DATABASE_URL` en lugar de `GOVERNANCE_DATABASE` el servicio usa
-PostgreSQL 16 o superior. Configurar ambos falla. Q&A y revisión mantienen los
-mismos puertos y el mismo comportamiento HTTP; un fallo de almacenamiento deniega
-la salida. Recomendaciones y RAG todavía exigen `GOVERNANCE_DATABASE`.
+PostgreSQL 16 o superior. Configurar ambos falla. Q&A, revisión,
+recomendaciones, RAG y explicaciones mantienen los mismos puertos y el mismo
+comportamiento HTTP; un fallo de almacenamiento deniega la salida. La migración
+`0003` añade la evidencia del recomendador y las observaciones del monitor de
+equidad, ambas de solo anexado y encadenadas en `audit_events`. Ver
+[ADR 0012](docs/adr/0012-recommender-and-rag-on-postgresql.md).
 
 1. Crea los roles con `centinela-ops/production/governance/`. El rol de
    ejecución solo tiene `SELECT` e `INSERT`.
@@ -286,14 +292,20 @@ de la tabla.
 Con el rol de auditoría de solo lectura y `GOVERNANCE_AUDIT_CHECKPOINT_PATH`:
 
 - `python -m app.cli verify-audit` recalcula la cadena e informa la primera
-  secuencia rota (código de salida 1).
+  secuencia rota (código de salida 1). Después compara cada registro de las
+  tablas de dominio con el evento que lo creó: un registro editado, un registro
+  sin evento o un evento sin registro también salen con código 1.
 - `python -m app.cli checkpoint-audit` guarda la cabeza de una cadena válida en
   un archivo JSON lines. Guárdalo donde el servicio no pueda escribir: es la
   referencia que revela una cadena reescrita o truncada.
 
 Límites: un superusuario aún puede desactivar los triggers; la cadena lo hace
-visible solo hasta el último punto de control. Ver
-[ADR 0008](docs/adr/0008-postgresql-audit-store-with-hash-chain.md).
+visible solo hasta el último punto de control. Un registro de dominio editado
+se detecta al verificar, no al leerlo. El rol de ejecución puede añadir eventos
+bien formados: la cadena prueba que el historial no cambió, no que cada evento
+sea legítimo. Ver
+[ADR 0008](docs/adr/0008-postgresql-audit-store-with-hash-chain.md) y
+[ADR 0013](docs/adr/0013-audited-records-checked-against-their-events.md).
 
 ### Contenido cifrado y retención
 
@@ -388,6 +400,27 @@ docker compose up -d --build
 
 Compose publica solo en loopback, ejecuta como usuario no root, elimina
 capacidades y monta el sistema de archivos en solo lectura.
+
+Compose pasa al contenedor todo el `.env` del directorio (Compose 2.24 o
+posterior). Sin ese archivo el servicio arranca, pero Q&A, RAG, recomendaciones
+y revisión responden 403 o 503 porque no tienen almacén ni servicios. En staging:
+
+1. Crea `/opt/centinela/governance-service/.env` en el servidor, fuera de Git,
+   con `GOVERNANCE_ENVIRONMENT=staging`, `GOVERNANCE_DATABASE_URL` (rol de
+   ejecución), `GOVERNANCE_CONTENT_KEYS`, `GOVERNANCE_ADMIN_VERIFIER_BASE_URL` y,
+   por caso, su origen y su clave: `QA_UPSTREAM_BASE_URL` y `QA_RELEASE_KEY`,
+   `RAG_UPSTREAM_BASE_URL` y `RAG_RELEASE_KEY`, `RECOMMENDER_UPSTREAM_BASE_URL` y
+   `RECOMMENDER_HMAC_KEY`. Usa los nombres de red de `centinela-net`.
+2. Antes de cada despliegue que traiga una migración, aplícala con el rol
+   migrador (sección PostgreSQL). El servicio no arranca con migraciones
+   pendientes y el despliegue revierte al commit anterior.
+3. Tras desplegar, `GET /api/v1/status` debe responder `true` en cada caso de
+   `cases` (`qa`, `rag`, `recommender` y `review`). El campo dice qué rutas
+   están configuradas, sin orígenes ni claves; no prueba que el servicio de IA
+   responda.
+
+El sistema de archivos es de solo lectura: en contenedor usa `DATABASE_URL`, no
+`DATABASE`. Restringe el `.env` del servidor al usuario que despliega (`chmod 600`).
 
 ## Trazabilidad
 

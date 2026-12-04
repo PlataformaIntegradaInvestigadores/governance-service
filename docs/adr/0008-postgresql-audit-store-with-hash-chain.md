@@ -4,7 +4,8 @@
 
 Accepted on 2026-11-27 for staging (AB#258, AB#259, AB#260). Keeps the SQLite
 store of ADR 0001 for local tests. Encryption and retention of retained content
-remain pending (AB#321).
+remain pending (AB#321). The threat-model row on domain tables is superseded
+by ADR 0013.
 
 ## Context
 
@@ -88,4 +89,4 @@ also change. Checkpoints are as frequent as the job that writes them.
 - Integration tests need `GOVERNANCE_TEST_POSTGRES_URL`; CI provides a
   PostgreSQL service. Without it, those tests are skipped locally.
 - The recommender storage on `feature/recommender-fairness-monitor` must be
-  ported to this store when it reaches `develop`.
+  ported to this store when it reaches `develop`. Done in ADR 0012.

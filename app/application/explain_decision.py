@@ -19,6 +19,7 @@ from app.domain.repositories import (
     AssessmentRepository,
     ReviewCaseRepository,
 )
+from app.domain.resolution import ProtectedContentUnavailableError
 from app.domain.review import RetainedQaContent, RetainedRecommendation, ReviewCase
 
 APPLIED_RERANK_FIELDS = (
@@ -107,7 +108,10 @@ class ExplainDecision:
         applied = self._applied_parameters(record)
         if record.review_case_id is None:
             return DecisionExplanation(record, None, applied)
-        case = self._cases.get(record.review_case_id)
+        try:
+            case = self._cases.get(record.review_case_id)
+        except ProtectedContentUnavailableError:
+            case = None  # PostgreSQL purges the content but keeps the case row.
         if case is None:
             # Retention can remove the protected evidence while keeping the decision.
             return DecisionExplanation(record, None, applied)

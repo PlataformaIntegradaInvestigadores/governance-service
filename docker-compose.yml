@@ -11,6 +11,11 @@ services:
       - /tmp:size=64m,mode=1777
     ports:
       - "127.0.0.1:${GOVERNANCE_PORT:-8005}:${GOVERNANCE_PORT:-8005}"
+    # The server-side .env (never committed) carries the governed-service settings:
+    # store URL, content keys, upstream origins and release keys. Compose >= 2.24.
+    env_file:
+      - path: .env
+        required: false
     environment:
       GOVERNANCE_ENVIRONMENT: ${GOVERNANCE_ENVIRONMENT:-local}
       GOVERNANCE_PUBLIC_BASE_PATH: ${GOVERNANCE_PUBLIC_BASE_PATH:-/api/v1}

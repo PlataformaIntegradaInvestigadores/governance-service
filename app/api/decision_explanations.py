@@ -1,4 +1,3 @@
-import sqlite3
 from dataclasses import asdict
 from uuid import UUID
 
@@ -9,6 +8,7 @@ from app.domain.explanation import Explainer, ExplanationUnavailableError
 from app.domain.qa import QaPolicy
 from app.domain.rag import RagPolicy
 from app.domain.recommender import RecommenderPolicy
+from app.infrastructure.storage_errors import STORAGE_ERRORS
 
 router = APIRouter(prefix="/assessments", tags=["Decision explanations"])
 
@@ -42,7 +42,7 @@ def explain_decision(
         raise ExplanationUnavailableError("Explanation store is unavailable")
     try:
         result = explainer.execute(str(assessment_id))
-    except (OSError, ValueError, sqlite3.Error):
+    except (OSError, ValueError, *STORAGE_ERRORS):
         raise ExplanationUnavailableError("Explanation store is unavailable") from None
     record = result.assessment
     case_type, parameters = _policy(record.policy)

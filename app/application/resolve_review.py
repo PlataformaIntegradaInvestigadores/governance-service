@@ -12,12 +12,14 @@ from app.domain.repositories import (
     ReviewResolutionRepository,
 )
 from app.domain.resolution import (
+    CaseType,
     InvalidRecommendationResolutionError,
     InvalidReviewModificationError,
     JustificationRequiredError,
     ReviewCaseAlreadyResolvedError,
     ReviewCaseExpiredError,
     ReviewCaseNotFoundError,
+    ReviewCaseSummary,
     ReviewOutcome,
     ReviewResolution,
     justification_required,
@@ -48,9 +50,31 @@ class CaseView:
 
 
 @dataclass(frozen=True)
+class CaseListing:
+    """A listed case: metadata, deadline and state, never retained content."""
+
+    summary: ReviewCaseSummary
+    expires_at: datetime
+    status: str
+
+
+@dataclass(frozen=True)
+class CasePage:
+    items: tuple[CaseListing, ...]
+    # Position of the last listed case; None when no further case matches.
+    next_after: tuple[datetime, str] | None
+
+
+@dataclass(frozen=True)
 class ResolutionResult:
     resolution: ReviewResolution
     created: bool
+
+
+def _status(summary: ReviewCaseSummary, expires_at: datetime, now: datetime) -> str:
+    if summary.outcome is not None:
+        return summary.outcome.value
+    return "expired" if now >= expires_at else "pending"
 
 
 class ReviewCases:
@@ -88,6 +112,41 @@ class ReviewCases:
             else self._clock() >= expires_at
         )
         return CaseView(case, record, expires_at, resolution, expired)
+
+    def list_cases(
+        self,
+        status: str = "pending",
+        case_type: CaseType | None = None,
+        limit: int = 25,
+        after: tuple[datetime, str] | None = None,
+    ) -> CasePage:
+        """Cases in one state, soonest deadline first, after a listed position.
+
+        Status is pending, expired or a supervisor outcome. A pending case whose
+        window closed lists as expired, as in view().
+        shortcut: filters every stored summary in memory; move the filters into
+        the query if the case count grows beyond a few thousand.
+        """
+        if limit < 1:
+            raise ValueError("Limit must be positive")
+        now = self._clock()
+        matches = []
+        for summary in self._cases.summaries():
+            if after is not None and (summary.created_at, summary.case_id) <= after:
+                continue
+            if case_type is not None and summary.case_type is not case_type:
+                continue
+            expires_at = summary.created_at + self._window
+            listing = CaseListing(
+                summary, expires_at, _status(summary, expires_at, now)
+            )
+            if listing.status == status:
+                matches.append(listing)
+            if len(matches) > limit:
+                break
+        page = tuple(matches[:limit])
+        last = page[-1].summary if len(matches) > limit else None
+        return CasePage(page, (last.created_at, last.case_id) if last else None)
 
     def resolve(
         self,

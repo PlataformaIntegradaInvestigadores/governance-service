@@ -25,6 +25,10 @@ class SupervisionNotConfiguredError(Exception):
     """The admin verifier or local review database is not configured."""
 
 
+class InvalidCursorError(ValueError):
+    """A list cursor that this service did not issue."""
+
+
 _ERRORS: dict[type[Exception], tuple[int, str]] = {
     AuthenticationError: (401, "AUTHENTICATION_REQUIRED"),
     AdminTokenRejectedError: (403, "ADMIN_TOKEN_REJECTED"),
@@ -40,6 +44,7 @@ _ERRORS: dict[type[Exception], tuple[int, str]] = {
     InvalidRagCorrectionError: (422, "INVALID_RAG_CORRECTION"),
     InvalidReviewModificationError: (422, "INVALID_REQUEST"),
     RequestValidationError: (422, "INVALID_REQUEST"),
+    InvalidCursorError: (422, "INVALID_REQUEST"),
     AdminVerifierUnavailableError: (503, "ADMIN_VERIFIER_UNAVAILABLE"),
     SupervisionNotConfiguredError: (503, "SUPERVISION_NOT_CONFIGURED"),
     ExplanationUnavailableError: (503, "EXPLANATION_UNAVAILABLE"),

@@ -22,6 +22,7 @@ from app.domain.audit import AuditChainBrokenError, ChainReport
 from app.infrastructure.file_checkpoints import FileCheckpointRepository
 from app.infrastructure.postgres_migrations import apply_migrations
 from app.infrastructure.postgres_store import (
+    PostgresAuditedRecordRepository,
     PostgresAuditEventRepository,
     PostgresDatabase,
 )
@@ -58,13 +59,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     if settings.audit_checkpoint_path is None:
         _write({"error": "GOVERNANCE_AUDIT_CHECKPOINT_PATH is not set"})
         return 2
-    events = PostgresAuditEventRepository(PostgresDatabase(conninfo))
+    database = PostgresDatabase(conninfo)
+    events = PostgresAuditEventRepository(database)
+    records = PostgresAuditedRecordRepository(database)
     checkpoints = FileCheckpointRepository(settings.audit_checkpoint_path)
     if command == "verify-audit":
-        return _report(VerifyAuditChain(events, checkpoints).execute())
+        return _report(VerifyAuditChain(events, checkpoints, records).execute())
     try:
         checkpoint = RecordAuditCheckpoint(
-            events, checkpoints, lambda: datetime.now(UTC)
+            events, checkpoints, lambda: datetime.now(UTC), records
         ).execute()
     except AuditChainBrokenError as error:
         return _report(error.report)

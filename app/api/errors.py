@@ -14,6 +14,7 @@ from app.domain.resolution import (
     ReviewCaseExpiredError,
     ReviewCaseNotFoundError,
 )
+from app.domain.review import ReviewCaseIntegrityError
 from app.domain.supervision import (
     AdminTokenRejectedError,
     AdminVerifierUnavailableError,
@@ -51,6 +52,8 @@ _ERRORS: dict[type[Exception], tuple[int, str]] = {
     ExplanationUnavailableError: (503, "EXPLANATION_UNAVAILABLE"),
     # A missing or retired key is a configuration fault, not lost content.
     ContentKeyUnavailableError: (503, "CONTENT_KEY_UNAVAILABLE"),
+    # Stored content or digests no longer match: fail closed, never release.
+    ReviewCaseIntegrityError: (500, "INTEGRITY_CHECK_FAILED"),
 }
 
 

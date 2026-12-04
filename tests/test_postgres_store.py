@@ -27,7 +27,7 @@ from app import cli
 from app.application.explain_decision import ExplainDecision
 from app.core.config import Settings
 from app.core.tracing import current_trace_id
-from app.domain.audit import AuditCheckpoint, verify_chain
+from app.domain.audit import AuditCheckpoint, verify_audit, verify_chain
 from app.domain.fairness_monitor import MonitorPolicy, SelectionCounts
 from app.domain.qa import (
     Assessment,
@@ -71,6 +71,7 @@ from app.infrastructure.postgres_store import (
     APPEND_ONLY_TABLES,
     InsecureDatabaseRoleError,
     PostgresAssessmentRepository,
+    PostgresAuditedRecordRepository,
     PostgresAuditEventRepository,
     PostgresDatabase,
     PostgresQaDeliveryRepository,
@@ -1388,3 +1389,123 @@ def test_recommendation_is_explained_from_postgres_until_purged(store):
     purged = explainer.execute(record.assessment_id)
     assert purged.evidence is None
     assert purged.assessment == record
+
+
+# Stored records against their events (H-I01, 2026-12-04)
+
+
+def _every_record_type(store):
+    record = _save_suspended(store.database)
+    PostgresReviewResolutionRepository(store.database).save(_resolution(record))
+    deliveries, identifiers = _delivered(store)
+    sample = _sample(identifiers)
+    deliveries.save(sample)
+    deliveries.save_review(sample.sample_id, identifiers[0], {"outcome": "confirm"})
+    _monitored(PostgresAssessmentRepository(store.database), _OBSERVED[0])
+    return record
+
+
+def _verify_records(store):
+    audit = PostgresDatabase(store.audit_url)
+    return verify_audit(
+        PostgresAuditEventRepository(audit).events(),
+        (),
+        PostgresAuditedRecordRepository(audit).records(),
+    )
+
+
+def test_records_of_every_type_match_their_events(store):
+    _every_record_type(store)
+
+    report = _verify_records(store)
+
+    assert report.valid
+    types = {event["type"] for event in store.events()}
+    assert types >= {
+        "policy.registered",
+        "assessment.recorded",
+        "review_case.opened",
+        "review.resolved",
+        "recommendation.audited",
+        "recommender_monitor.observed",
+        "qa.delivery.prepared",
+        "qa.sample.created",
+        "qa.sample.reviewed",
+    }
+
+
+@pytest.mark.parametrize(
+    ("table", "statement", "failure"),
+    [
+        (
+            "assessments",
+            "UPDATE assessments SET verdict = 'allow', reason_codes_json = '[]' "
+            "WHERE verdict = 'suspend'",
+            "record differs from its audit event",
+        ),
+        (
+            "policies",
+            "UPDATE policies SET snapshot_json = snapshot_json || ' '",
+            "record differs from its audit event",
+        ),
+        (
+            "recommender_audit",
+            "UPDATE recommender_audit SET metadata_json = '{}'",
+            "record differs from its audit event",
+        ),
+        (
+            "review_resolutions",
+            "DELETE FROM review_resolutions",
+            "audit event without record",
+        ),
+        (
+            "recommender_monitor_observations",
+            "UPDATE recommender_monitor_observations SET control_json = '{}'",
+            "record differs from its audit event",
+        ),
+        (
+            "qa_samples",
+            "UPDATE qa_samples SET snapshot_json = snapshot_json || ' '",
+            "record differs from its audit event",
+        ),
+    ],
+)
+def test_privileged_record_edit_is_detected(store, table, statement, failure):
+    _every_record_type(store)
+    store.admin_execute(
+        sql.SQL("ALTER TABLE {} DISABLE TRIGGER USER").format(sql.Identifier(table))
+    )
+    store.admin_execute(statement)
+
+    report = _verify_records(store)
+
+    assert report.failure == failure
+    assert verify_chain(PostgresAuditEventRepository(store.database).events()).valid
+
+
+def test_record_without_event_is_detected(store):
+    record = _save_suspended(store.database)
+    store.admin_execute(
+        "INSERT INTO assessments SELECT %s, created_at, policy_id, policy_version, "
+        "'allow', '[]' FROM assessments WHERE assessment_id = %s",
+        (str(uuid4()), record.assessment_id),
+    )
+
+    assert _verify_records(store).failure == "record without audit event"
+
+
+def test_cli_verify_reports_an_edited_decision(store, tmp_path, monkeypatch, capsys):
+    _save_suspended(store.database)
+    checkpoints = tmp_path / "checkpoints.jsonl"
+    audit = store.audit_url
+    assert _run_cli(monkeypatch, audit, checkpoints, "checkpoint-audit") == 0
+    capsys.readouterr()
+    store.admin_execute("ALTER TABLE assessments DISABLE TRIGGER USER")
+    store.admin_execute("UPDATE assessments SET verdict = 'allow'")
+
+    assert _run_cli(monkeypatch, audit, checkpoints, "verify-audit") == 1
+    assert json.loads(capsys.readouterr().out)["failure"] == (
+        "record differs from its audit event"
+    )
+    assert _run_cli(monkeypatch, audit, checkpoints, "checkpoint-audit") == 1
+    assert len(FileCheckpointRepository(checkpoints).load()) == 1

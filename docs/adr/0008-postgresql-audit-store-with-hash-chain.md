@@ -4,7 +4,8 @@
 
 Accepted on 2026-11-27 for staging (AB#258, AB#259, AB#260). Keeps the SQLite
 store of ADR 0001 for local tests. Encryption and retention of retained content
-remain pending (AB#321).
+remain pending (AB#321). The threat-model row on domain tables is superseded
+by ADR 0013.
 
 ## Context
 

@@ -10,7 +10,13 @@ import psycopg
 from psycopg import errors
 
 from app.core.tracing import current_trace_id
-from app.domain.audit import GENESIS_HASH, AuditEvent, canonical_json, chain_hash
+from app.domain.audit import (
+    GENESIS_HASH,
+    AuditedRecord,
+    AuditEvent,
+    canonical_json,
+    chain_hash,
+)
 from app.domain.fairness_monitor import MonitorPolicy, SelectionCounts
 from app.domain.qa import (
     Assessment,
@@ -812,3 +818,135 @@ class PostgresAuditEventRepository:
             )
             for seq, body, prev_hash, digest in cursor:
                 yield AuditEvent(seq, body, prev_hash, digest)
+
+
+def _checked(digest: str, text: str) -> str | None:
+    """A stored digest only if it still matches its stored text."""
+    return digest if _sha256(text) == digest else None
+
+
+_RECORD_QUERIES: dict[str, str] = {
+    "policy.registered": (
+        "SELECT policy_id, version, sha256, snapshot_json FROM policies"
+    ),
+    "assessment.recorded": (
+        "SELECT a.assessment_id, a.created_at, a.policy_id, a.policy_version, "
+        "p.sha256, a.verdict, a.reason_codes_json, r.case_id "
+        "FROM assessments a JOIN policies p "
+        "ON a.policy_id = p.policy_id AND a.policy_version = p.version "
+        "LEFT JOIN review_cases r ON r.assessment_id = a.assessment_id"
+    ),
+    "review_case.opened": (
+        "SELECT case_id, assessment_id, created_at, content_sha256 FROM review_cases"
+    ),
+    "review.resolved": (
+        "SELECT resolution_id, case_id, outcome, resolved_at, expires_at, "
+        "supervisor_identity_id, justification_sha256, modified_content_sha256 "
+        "FROM review_resolutions"
+    ),
+    "recommendation.audited": (
+        "SELECT assessment_id, metadata_sha256, metadata_json FROM recommender_audit"
+    ),
+    "recommender_monitor.observed": (
+        "SELECT sequence, monitor_version, recommender_version, window_json, "
+        "control_json, completed_json FROM recommender_monitor_observations"
+    ),
+    "qa.delivery.prepared": (
+        "SELECT d.assessment_id, d.prepared_at, d.response_sha256, "
+        "c.assessment_id IS NOT NULL FROM qa_deliveries d "
+        "LEFT JOIN qa_delivery_content c ON c.assessment_id = d.assessment_id"
+    ),
+    "qa.sample.created": "SELECT sample_id, snapshot_json FROM qa_samples",
+    "qa.sample.reviewed": (
+        "SELECT sample_id, assessment_id, decision_sha256, resolved_at "
+        "FROM qa_sample_reviews"
+    ),
+}
+
+
+def _record_fields(event_type: str, row: tuple) -> dict[str, object]:
+    """Shape a stored row like the data its event recorded."""
+    if event_type == "policy.registered":
+        policy_id, version, digest, snapshot = row
+        return {
+            "policy_id": policy_id,
+            "version": version,
+            "sha256": _checked(digest, snapshot),
+        }
+    if event_type == "assessment.recorded":
+        identifier, created_at, policy_id, version, digest, verdict, reasons = row[:7]
+        return {
+            "assessment_id": identifier,
+            "created_at": _utc(created_at).isoformat(),
+            "policy_id": policy_id,
+            "policy_version": version,
+            "policy_sha256": digest,
+            "verdict": verdict,
+            "reason_codes": json.loads(reasons),
+            "review_case_id": row[7],
+        }
+    if event_type == "review_case.opened":
+        case_id, assessment_id, created_at, digest = row
+        return {
+            "case_id": case_id,
+            "assessment_id": assessment_id,
+            "created_at": _utc(created_at).isoformat(),
+            "content_sha256": digest,
+        }
+    if event_type == "review.resolved":
+        identifier, case_id, outcome, resolved_at, expires_at = row[:5]
+        return {
+            "resolution_id": identifier,
+            "case_id": case_id,
+            "outcome": outcome,
+            "resolved_at": _utc(resolved_at).isoformat(),
+            "expires_at": _utc(expires_at).isoformat(),
+            "supervisor_identity_id": row[5],
+            "justification_sha256": row[6],
+            "modified_content_sha256": row[7],
+        }
+    if event_type == "recommendation.audited":
+        assessment_id, digest, metadata = row
+        return {
+            "assessment_id": assessment_id,
+            "metadata_sha256": _checked(digest, metadata),
+        }
+    if event_type == "recommender_monitor.observed":
+        sequence, monitor_version, recommender_version, *observation = row
+        return {
+            "sequence": sequence,
+            "monitor_version": monitor_version,
+            "recommender_version": recommender_version,
+            "observation_sha256": _sha256(canonical_json(observation)),
+        }
+    if event_type == "qa.delivery.prepared":
+        assessment_id, prepared_at, digest, retained = row
+        return {
+            "assessment_id": assessment_id,
+            "prepared_at": _utc(prepared_at).isoformat(),
+            "response_sha256": digest,
+            "content_retained": retained,
+        }
+    if event_type == "qa.sample.created":
+        sample_id, snapshot = row
+        return {"sample_id": sample_id, "snapshot_sha256": _sha256(snapshot)}
+    sample_id, assessment_id, digest, resolved_at = row
+    return {
+        "sample_id": sample_id,
+        "assessment_id": assessment_id,
+        "decision_sha256": digest,
+        "resolved_at": _utc(resolved_at).isoformat(),
+    }
+
+
+class PostgresAuditedRecordRepository:
+    """Domain records as their events describe them, for `verify-audit`."""
+
+    def __init__(self, database: PostgresDatabase) -> None:
+        self._database = database
+
+    def records(self) -> Iterator[AuditedRecord]:
+        with self._database.connect() as connection:
+            for event_type, query in _RECORD_QUERIES.items():
+                for row in connection.execute(query):
+                    yield AuditedRecord(event_type, _record_fields(event_type, row))

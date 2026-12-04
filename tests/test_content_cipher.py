@@ -93,3 +93,21 @@ def test_unavailable_key_is_a_503_without_detail():
     }
     assert response.headers["Cache-Control"] == "no-store"
     assert "retired-k1" not in response.text
+
+
+def test_failed_integrity_check_is_a_coded_500_without_detail():
+    application = create_app(Settings(_env_file=None))
+
+    @application.get("/api/v1/review-cases/{case_id}/tampered")
+    def open_case(case_id: str) -> None:
+        raise ReviewCaseIntegrityError("Protected content failed authentication")
+
+    response = TestClient(application).get("/api/v1/review-cases/c1/tampered")
+
+    assert response.status_code == 500
+    assert response.json() == {
+        "code": "INTEGRITY_CHECK_FAILED",
+        "trace_id": response.headers["X-Trace-ID"],
+    }
+    assert response.headers["Cache-Control"] == "no-store"
+    assert "authentication" not in response.text

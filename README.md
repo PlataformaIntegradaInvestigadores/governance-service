@@ -225,6 +225,10 @@ Reglas de resolución (`approve`, `modify` o `reject`):
   vencimiento y recibe 409 `CASE_EXPIRED`; la salida vencida nunca se libera.
 - Otros errores: 404 `CASE_NOT_FOUND`, 422 `JUSTIFICATION_REQUIRED` o
   `INVALID_REQUEST`. Los cuerpos de error solo traen `code` y `trace_id`.
+- Si el contenido guardado de un caso ya no coincide con su digest (por
+  ejemplo, un texto cifrado alterado), el servicio responde 500
+  `INTEGRITY_CHECK_FAILED` y no libera nada. Ver
+  [ADR 0013](docs/adr/0013-audited-records-checked-against-their-events.md).
 - Las vistas usan `Cache-Control: no-store` y la creación responde 201 (200 si
   se repite la misma petición).
 
@@ -288,14 +292,20 @@ de la tabla.
 Con el rol de auditoría de solo lectura y `GOVERNANCE_AUDIT_CHECKPOINT_PATH`:
 
 - `python -m app.cli verify-audit` recalcula la cadena e informa la primera
-  secuencia rota (código de salida 1).
+  secuencia rota (código de salida 1). Después compara cada registro de las
+  tablas de dominio con el evento que lo creó: un registro editado, un registro
+  sin evento o un evento sin registro también salen con código 1.
 - `python -m app.cli checkpoint-audit` guarda la cabeza de una cadena válida en
   un archivo JSON lines. Guárdalo donde el servicio no pueda escribir: es la
   referencia que revela una cadena reescrita o truncada.
 
 Límites: un superusuario aún puede desactivar los triggers; la cadena lo hace
-visible solo hasta el último punto de control. Ver
-[ADR 0008](docs/adr/0008-postgresql-audit-store-with-hash-chain.md).
+visible solo hasta el último punto de control. Un registro de dominio editado
+se detecta al verificar, no al leerlo. El rol de ejecución puede añadir eventos
+bien formados: la cadena prueba que el historial no cambió, no que cada evento
+sea legítimo. Ver
+[ADR 0008](docs/adr/0008-postgresql-audit-store-with-hash-chain.md) y
+[ADR 0013](docs/adr/0013-audited-records-checked-against-their-events.md).
 
 ### Contenido cifrado y retención
 

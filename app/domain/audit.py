@@ -1,7 +1,7 @@
 import hashlib
 import json
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 GENESIS_HASH = "0" * 64
@@ -105,3 +105,95 @@ def verify_chain(
             count, head_seq, head_hash, min(missing), "truncated before a checkpoint"
         )
     return ChainReport(count, head_seq, head_hash)
+
+
+# Fields that identify the stored record each audited event describes.
+RECORD_KEYS: dict[str, tuple[str, ...]] = {
+    "policy.registered": ("policy_id", "version"),
+    "assessment.recorded": ("assessment_id",),
+    "review_case.opened": ("case_id",),
+    "review.resolved": ("resolution_id",),
+    "recommendation.audited": ("assessment_id",),
+    "recommender_monitor.observed": ("sequence",),
+    "qa.delivery.prepared": ("assessment_id",),
+    "qa.sample.created": ("sample_id",),
+    "qa.sample.reviewed": ("sample_id", "assessment_id"),
+}
+
+
+@dataclass(frozen=True)
+class AuditedRecord:
+    """A stored domain record, with the field names and formats of its event."""
+
+    event_type: str
+    fields: Mapping[str, object]
+
+    def __post_init__(self) -> None:
+        if self.event_type not in RECORD_KEYS:
+            raise ValueError("Unknown audited record type")
+        if any(name not in self.fields for name in RECORD_KEYS[self.event_type]):
+            raise ValueError("Audited record lacks its key fields")
+
+    @property
+    def key(self) -> tuple[str, tuple[object, ...]]:
+        names = RECORD_KEYS[self.event_type]
+        return self.event_type, tuple(self.fields[name] for name in names)
+
+
+def _indexed(
+    events: Iterable[AuditEvent],
+    index: dict[tuple[str, tuple[object, ...]], tuple[int, dict]],
+) -> Iterator[AuditEvent]:
+    for event in events:
+        try:
+            document = json.loads(event.body)
+        except ValueError:
+            document = None  # the chain check reports the malformed body
+        names = (
+            RECORD_KEYS.get(document.get("type"))
+            if isinstance(document, dict)
+            else None
+        )
+        data = document.get("data") if names is not None else None
+        if isinstance(data, dict):
+            key = tuple(data.get(name) for name in names)
+            if all(isinstance(part, str | int) for part in key):
+                index.setdefault((document["type"], key), (event.seq, data))
+        yield event
+
+
+def _record_failure(
+    index: dict[tuple[str, tuple[object, ...]], tuple[int, dict]],
+    records: Iterable[AuditedRecord],
+) -> tuple[int | None, str] | None:
+    for record in records:
+        found = index.pop(record.key, None)
+        if found is None:
+            return None, "record without audit event"
+        seq, data = found
+        if any(data.get(name) != value for name, value in record.fields.items()):
+            return seq, "record differs from its audit event"
+    if index:
+        return min(seq for seq, _data in index.values()), "audit event without record"
+    return None
+
+
+def verify_audit(
+    events: Iterable[AuditEvent],
+    checkpoints: Sequence[AuditCheckpoint] = (),
+    records: Iterable[AuditedRecord] | None = None,
+) -> ChainReport:
+    """Verify the chain, then that every stored record matches its event.
+
+    The chain alone does not cover the domain tables: a privileged edit of a
+    stored decision leaves every event intact. Each record must equal the data
+    its event recorded, and every audited event must still have its record.
+    """
+    index: dict[tuple[str, tuple[object, ...]], tuple[int, dict]] = {}
+    report = verify_chain(_indexed(events, index), checkpoints)
+    if not report.valid or records is None:
+        return report
+    failure = _record_failure(index, records)
+    if failure is None:
+        return report
+    return replace(report, failed_seq=failure[0], failure=failure[1])

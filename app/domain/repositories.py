@@ -6,7 +6,7 @@ from app.domain.audit import AuditCheckpoint, AuditEvent
 from app.domain.qa import QaPolicy, RecordedAssessment
 from app.domain.qa_sampling import QaSample
 from app.domain.rag import RagPolicy
-from app.domain.resolution import ReviewResolution
+from app.domain.resolution import ReviewCaseSummary, ReviewResolution
 from app.domain.review import ReviewCase
 
 
@@ -43,6 +43,10 @@ class ReviewCaseRepository(Protocol):
     """Protected reads of retained content for reviewers."""
 
     def get(self, case_id: str) -> ReviewCase | None: ...
+
+    def summaries(self) -> tuple[ReviewCaseSummary, ...]:
+        """Every case without its content, oldest first, ties by case ID."""
+        ...
 
 
 class AdminTokenValidator(Protocol):

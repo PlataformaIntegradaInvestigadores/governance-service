@@ -20,7 +20,9 @@ from app.domain.qa_sampling import QaSample, QaSampleNotFoundError, QaSamplingPo
 from app.domain.rag import RagBlock, RagPolicy, RagTiming, RetainedRagContent
 from app.domain.recommender import RecommenderPolicy
 from app.domain.resolution import (
+    CaseType,
     ReviewCaseAlreadyResolvedError,
+    ReviewCaseSummary,
     ReviewOutcome,
     ReviewResolution,
 )
@@ -231,6 +233,42 @@ def _read_policy(snapshot_json: str) -> QaPolicy | RecommenderPolicy | RagPolicy
     if "protected_attribute" in fields:
         return RecommenderPolicy(**fields)
     return QaPolicy(**fields)
+
+
+def case_type(policy_snapshot_json: str) -> CaseType:
+    policy = _read_policy(policy_snapshot_json)
+    if isinstance(policy, RagPolicy):
+        return CaseType.RAG
+    if isinstance(policy, RecommenderPolicy):
+        return CaseType.RECOMMENDATION
+    return CaseType.QA
+
+
+SUMMARY_QUERY = (
+    "SELECT c.case_id, c.created_at, a.policy_id, a.policy_version, "
+    "a.reason_codes_json, p.snapshot_json, r.outcome FROM review_cases c "
+    "JOIN assessments a ON a.assessment_id = c.assessment_id "
+    "JOIN policies p ON p.policy_id = a.policy_id AND p.version = a.policy_version "
+    "LEFT JOIN review_resolutions r ON r.case_id = c.case_id"
+)
+
+
+def read_summaries(
+    rows: list[tuple], parse_time: Callable[..., datetime]
+) -> tuple[ReviewCaseSummary, ...]:
+    summaries = (
+        ReviewCaseSummary(
+            case_id,
+            parse_time(created_at),
+            case_type(snapshot),
+            policy_id,
+            version,
+            tuple(json.loads(reasons)),
+            ReviewOutcome(outcome) if outcome is not None else None,
+        )
+        for case_id, created_at, policy_id, version, reasons, snapshot, outcome in rows
+    )
+    return tuple(sorted(summaries, key=lambda item: (item.created_at, item.case_id)))
 
 
 def _content_json(
@@ -645,6 +683,13 @@ class SqliteReviewCaseRepository:
             datetime.fromisoformat(created_at),
             parsed,
         )
+
+    def summaries(self) -> tuple[ReviewCaseSummary, ...]:
+        # Joins metadata tables only; content_json is never selected.
+        with closing(sqlite3.connect(self._path)) as connection:
+            rows = connection.execute(SUMMARY_QUERY).fetchall()
+        # Sorted as datetimes: stored ISO strings may differ in offset format.
+        return read_summaries(rows, datetime.fromisoformat)
 
 
 class SqliteReviewResolutionRepository:

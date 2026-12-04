@@ -1,8 +1,11 @@
+import base64
+import binascii
 import json
 from dataclasses import asdict
+from datetime import datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -12,12 +15,13 @@ from pydantic import (
     model_validator,
 )
 
-from app.api.errors import SupervisionNotConfiguredError
+from app.api.errors import InvalidCursorError, SupervisionNotConfiguredError
 from app.api.supervisors import current_supervisor
-from app.application.resolve_review import ReviewCases
+from app.application.resolve_review import CaseListing, ReviewCases
 from app.domain.rag import RetainedRagContent
 from app.domain.resolution import (
     MAX_JUSTIFICATION_LENGTH,
+    CaseType,
     ReviewOutcome,
     ReviewResolution,
 )
@@ -144,6 +148,61 @@ def _review_content(
     return {
         "qa_pairs": [asdict(pair) for pair in case_content.qa_pairs],
         "source_article_ids": list(case_content.source_article_ids),
+    }
+
+
+def _encode_cursor(after: tuple[datetime, str]) -> str:
+    position = json.dumps([after[0].isoformat(), after[1]], separators=(",", ":"))
+    return base64.urlsafe_b64encode(position.encode()).decode().rstrip("=")
+
+
+def _decode_cursor(cursor: str) -> tuple[datetime, str]:
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+        created_at, case_id = json.loads(raw)
+        position = (datetime.fromisoformat(created_at), case_id)
+    except (binascii.Error, UnicodeDecodeError, TypeError, ValueError) as error:
+        raise InvalidCursorError from error
+    if position[0].utcoffset() is None or not isinstance(case_id, str):
+        raise InvalidCursorError
+    return position
+
+
+def _listing(listing: CaseListing) -> dict:
+    summary = listing.summary
+    return {
+        "case_id": summary.case_id,
+        "case_type": summary.case_type.value,
+        "created_at": summary.created_at.isoformat(),
+        "expires_at": listing.expires_at.isoformat(),
+        "status": listing.status,
+        "policy": {"policy_id": summary.policy_id, "version": summary.policy_version},
+        "reason_codes": list(summary.reason_codes),
+    }
+
+
+@router.get("/", dependencies=[Depends(current_supervisor)])
+def list_cases(
+    reviews: _Reviews,
+    response: Response,
+    status: Literal["pending", "expired", "approve", "modify", "reject"] = "pending",
+    case_type: Literal["qa", "recommendation", "rag"] | None = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    cursor: Annotated[str | None, Query(min_length=1, max_length=512)] = None,
+) -> dict:
+    """Case metadata for the review inbox; no retained content or justification."""
+    page = reviews.list_cases(
+        status,
+        CaseType(case_type) if case_type is not None else None,
+        limit,
+        _decode_cursor(cursor) if cursor is not None else None,
+    )
+    response.headers.update(_NO_STORE)
+    return {
+        "items": [_listing(item) for item in page.items],
+        "next_cursor": (
+            _encode_cursor(page.next_after) if page.next_after is not None else None
+        ),
     }
 
 

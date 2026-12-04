@@ -113,6 +113,7 @@ Todas las rutas cuelgan de `/api/v1`. Las de administrador exigen la cabecera
 | `POST /governed/rag/ask` | Solicitante | Preguntar al RAG con gobernanza |
 | `GET /governed/rag/reviews/{review_id}` | Solicitante (token de revisión) | Consultar una respuesta RAG retenida |
 | `GET /supervisors/me` | Administrador | Comprobar el token (`{"role": "admin"}`) |
+| `GET /review-cases/` | Administrador | Listar casos por estado y tipo, sin contenido |
 | `GET /review-cases/{case_id}` | Administrador | Ver un caso retenido |
 | `GET /assessments/{assessment_id}/explanation` | Administrador | Explicar una decisión registrada |
 | `POST /review-cases/{case_id}/resolution` | Administrador | Aprobar, modificar o rechazar un caso |
@@ -199,6 +200,16 @@ autoriza. Ver [ADR 0005](docs/adr/0005-supervision-through-admin-token.md).
 | Token inválido o rechazado | 403 | `ADMIN_TOKEN_REJECTED` |
 | Verificador inaccesible, lento o con respuesta inesperada | 503 | `ADMIN_VERIFIER_UNAVAILABLE` |
 | Falta el verificador o la base de datos | 503 | `SUPERVISION_NOT_CONFIGURED` |
+
+Listado (`GET /review-cases/`): los parámetros son `status` (`pending` por
+defecto, `expired`, `approve`, `modify` o `reject`), `case_type` (`qa`,
+`recommendation` o `rag`), `limit` (de 1 a 100, por defecto 25) y `cursor`.
+Responde `{"items": [...], "next_cursor": ...}`, ordenado por vencimiento. Cada
+elemento trae `case_id`, `case_type`, `created_at`, `expires_at`, `status`,
+`policy` y `reason_codes`. No incluye pares, listas, bloques, justificaciones
+ni supervisores. Un caso pendiente cuyo plazo pasó aparece como `expired`, igual
+que en la vista. Un parámetro o un cursor inválido recibe 422
+`INVALID_REQUEST`. Ver [ADR 0011](docs/adr/0011-review-case-list.md).
 
 Reglas de resolución (`approve`, `modify` o `reject`):
 

@@ -71,6 +71,7 @@ def test_openapi_is_cached_and_excludes_health():
     assert set(schema["paths"]) == {
         "/status",
         "/supervisors/me",
+        "/review-cases/",
         "/review-cases/{case_id}",
         "/review-cases/{case_id}/resolution",
         "/assessments/{assessment_id}/explanation",

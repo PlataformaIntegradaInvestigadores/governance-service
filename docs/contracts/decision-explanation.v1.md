@@ -20,10 +20,28 @@ Responses set `Cache-Control: no-store`. The success body has these fields:
 | `created_at` | ISO 8601 UTC string | Time of the decision |
 | `case_type` | `qa`, `recommendation` or `rag` | Governed case |
 | `verdict` | `allow`, `suspend` or `deny` | Original verdict before any review outcome |
-| `reason_codes` | Array of strings | Triggered rules and applicable notices in recorded order |
+| `reason_codes` | Array of strings | Rules recorded with the decision, in recorded order; see below for which ones |
 | `policy` | Object | `policy_id`, `version` and `parameters` from the stored snapshot |
 | `applied_parameters` | Object or null | Effective parameters recorded for this output, where available |
 | `evidence` | Object or null | Case-specific evidence below, when still retained |
+
+`reason_codes` is not always the full set of conditions that held:
+
+- Q&A: a denial records one code, the first that holds in the order
+  `INVALID_UPSTREAM_RESPONSE`, `UPSTREAM_GENERATION_FAILED`, `NO_VALID_PAIRS`,
+  `UNEXPECTED_PAIR_COUNT`. Retention conditions that also held, such as
+  missing sources, are not recorded. A retention records
+  `HUMAN_REVIEW_REQUIRED` plus every applicable `PARTIAL_GENERATION` and
+  `SOURCE_EVIDENCE_INCOMPLETE`.
+- RAG: every decision records one code, the first row that holds in the
+  condition table of `rag-ask.v1.md`.
+- Recommendations: a retention or allowance records every rule and notice
+  that held, plus `FAIRNESS_MONITOR_REVIEW` when the monitor requires review.
+  A denial records one code: `UPSTREAM_CLIENT_ERROR`, `UPSTREAM_ERROR`,
+  `UPSTREAM_CONTRACT_INVALID` or `UPSTREAM_INCONSISTENT`.
+
+A post-hoc attribution therefore cannot read a denial's codes as the complete
+list of defects.
 
 The panel can display `reason_codes` through its existing reason labels. Policy
 parameters describe the thresholds and options in the snapshot. Applied

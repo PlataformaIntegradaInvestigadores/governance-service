@@ -22,6 +22,7 @@ from app.domain.qa_sampling import QaSample, QaSampleNotFoundError, QaSamplingPo
 from app.domain.resolution import (
     ProtectedContentUnavailableError,
     ReviewCaseAlreadyResolvedError,
+    ReviewCaseSummary,
     ReviewOutcome,
     ReviewResolution,
 )
@@ -38,11 +39,13 @@ from app.infrastructure.content_cipher import (
 )
 from app.infrastructure.postgres_migrations import require_current_schema
 from app.infrastructure.sqlite_assessment_repository import (
+    SUMMARY_QUERY,
     _content_json,
     _policy_fields,
     _read_content,
     _read_policy,
     _sha256,
+    read_summaries,
 )
 from app.infrastructure.sqlite_fairness_monitor import (
     PRIOR_OBSERVATION,
@@ -470,6 +473,12 @@ class PostgresReviewCaseRepository:
             _utc(created_at),
             _read_content(content.decode("utf-8")),
         )
+
+    def summaries(self) -> tuple[ReviewCaseSummary, ...]:
+        # Metadata only: protected_content is never opened or decrypted.
+        with self._database.connect() as connection:
+            rows = connection.execute(SUMMARY_QUERY).fetchall()
+        return read_summaries(rows, _utc)
 
 
 def _optional_sha256(text: str | None) -> str | None:

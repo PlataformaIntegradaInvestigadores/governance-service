@@ -113,3 +113,26 @@ class ReviewResolution:
             and self.justification == other.justification
             and self.modified_content == other.modified_content
         )
+
+
+class CaseType(StrEnum):
+    QA = "qa"
+    RECOMMENDATION = "recommendation"
+    RAG = "rag"
+
+
+@dataclass(frozen=True)
+class ReviewCaseSummary:
+    """Listing metadata of a review case. It holds no retained content."""
+
+    case_id: str
+    created_at: datetime
+    case_type: CaseType
+    policy_id: str
+    policy_version: str
+    reason_codes: tuple[str, ...]
+    outcome: ReviewOutcome | None
+
+    def __post_init__(self) -> None:
+        if self.created_at.utcoffset() is None:
+            raise ValueError("Case times must be timezone-aware")

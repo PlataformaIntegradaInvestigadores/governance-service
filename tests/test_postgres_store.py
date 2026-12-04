@@ -40,8 +40,10 @@ from app.domain.qa_sampling import QaSample, QaSampleNotFoundError, QaSamplingPo
 from app.domain.rag import RagBlock, RagPolicy, RagTiming, RetainedRagContent
 from app.domain.recommender import RecommenderPolicy
 from app.domain.resolution import (
+    CaseType,
     ProtectedContentUnavailableError,
     ReviewCaseAlreadyResolvedError,
+    ReviewCaseSummary,
     ReviewOutcome,
     ReviewResolution,
 )
@@ -517,6 +519,39 @@ def _resolution(record, outcome=ReviewOutcome.MODIFY):
         "Synthetic reason" if supervisor else None,
         _CONTENT if outcome is ReviewOutcome.MODIFY else None,
     )
+
+
+def test_case_summaries_list_metadata_without_opening_content(store):
+    pending = _save_suspended(store.database)
+    resolved = _save_suspended(store.database)
+    PostgresReviewResolutionRepository(store.database).save(
+        _resolution(resolved, ReviewOutcome.REJECT)
+    )
+
+    # No content key: listing must not need to decrypt anything.
+    summaries = PostgresReviewCaseRepository(store.reopen(None)).summaries()
+
+    expected = sorted(
+        [
+            ReviewCaseSummary(
+                record.review_case_id,
+                _NOW,
+                CaseType.QA,
+                "qa",
+                "1",
+                ("synthetic",),
+                outcome,
+            )
+            for record, outcome in (
+                (pending, None),
+                (resolved, ReviewOutcome.REJECT),
+            )
+        ],
+        key=lambda summary: summary.case_id,
+    )
+    assert list(summaries) == expected
+    assert summaries[0].created_at.tzinfo is UTC
+    assert "Synthetic" not in repr(summaries)
 
 
 def test_resolution_survives_reopening_and_is_audited(store):

@@ -54,14 +54,22 @@ number of blocks has no matching block, even if its number matches a `cite_id`.
 The check establishes structural correspondence. The upstream can truncate the
 prompt, and the reviewer determines whether a fragment supports a claim.
 
+Conditions are checked from top to bottom. The first one that holds decides,
+and its code is the only reason code recorded.
+
 | Condition | Result | Reason code |
 | --- | --- | --- |
-| Invalid or empty generator output | Deny | `UPSTREAM_CONTRACT_INVALID` |
+| Upstream error, timeout, non-200 status, or invalid or empty generator output | Deny | `UPSTREAM_CONTRACT_INVALID` |
+| Generator output carries a `query` different from the request | Deny | `UPSTREAM_CONTRACT_INVALID` |
 | Nonempty answer cites a position without a block | Retain | `RAG_CITATION_WITHOUT_BLOCK` |
 | No blocks and no citations | Deny | `RAG_NO_SOURCES` |
 | Blocks present, answer has no citations | Retain | `RAG_CITATIONS_MISSING` |
 | Valid structural correspondence, review required by policy | Retain | `RAG_REVIEW_REQUIRED` |
 | Valid structural correspondence, policy permits complete output | Allow | `RAG_STRUCTURALLY_COMPLETE` |
+
+The `query` check binds the answer to the question that was asked: an answer
+to another question is not delivered or retained, even if its citations are
+consistent. rag-service returns the received `query` unchanged.
 
 The bundled draft policy requires review for structurally complete output.
 A distinct policy version may enable allowance for complete output. The

@@ -2,7 +2,7 @@ from collections.abc import Iterator
 from datetime import datetime
 from typing import Protocol
 
-from app.domain.audit import AuditCheckpoint, AuditEvent
+from app.domain.audit import AuditCheckpoint, AuditedRecord, AuditEvent
 from app.domain.qa import QaPolicy, RecordedAssessment
 from app.domain.qa_sampling import QaSample
 from app.domain.rag import RagPolicy
@@ -73,6 +73,12 @@ class AuditEventRepository(Protocol):
     """Read side of the hash-chained audit log, in sequence order."""
 
     def events(self) -> Iterator[AuditEvent]: ...
+
+
+class AuditedRecordRepository(Protocol):
+    """Stored domain records shaped like the data of the events that created them."""
+
+    def records(self) -> Iterator[AuditedRecord]: ...
 
 
 class AuditCheckpointRepository(Protocol):

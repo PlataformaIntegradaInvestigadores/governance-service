@@ -9,9 +9,11 @@ from app.domain.audit import (
     GENESIS_HASH,
     AuditChainBrokenError,
     AuditCheckpoint,
+    AuditedRecord,
     AuditEvent,
     canonical_json,
     chain_hash,
+    verify_audit,
     verify_chain,
 )
 from app.infrastructure.file_checkpoints import FileCheckpointRepository
@@ -226,3 +228,140 @@ def test_checkpoint_file_rejects_corrupt_lines(tmp_path):
 
     with pytest.raises(ValueError, match="Expecting property name"):
         FileCheckpointRepository(path).load()
+
+
+# Stored records against their events (H-I01, 2026-12-04)
+
+
+def _recorded_chain(*bodies):
+    events, prev = [], GENESIS_HASH
+    for seq, body in enumerate(bodies, start=1):
+        text = body if isinstance(body, str) else canonical_json({"seq": seq, **body})
+        digest = chain_hash(prev, text)
+        events.append(AuditEvent(seq, text, prev, digest))
+        prev = digest
+    return events
+
+
+def _assessment_event(identifier="a1", verdict="suspend"):
+    return {
+        "type": "assessment.recorded",
+        "data": {"assessment_id": identifier, "verdict": verdict, "extra": 1},
+    }
+
+
+def _assessment(identifier="a1", verdict="suspend"):
+    return AuditedRecord(
+        "assessment.recorded", {"assessment_id": identifier, "verdict": verdict}
+    )
+
+
+class Records:
+    def __init__(self, records):
+        self.items = records
+
+    def records(self):
+        return iter(self.items)
+
+
+def test_records_equal_to_their_events_are_valid():
+    events = _recorded_chain(_assessment_event(), {"type": "synthetic"})
+
+    report = verify_audit(events, (), [_assessment()])
+
+    assert report.valid
+    assert report.head_seq == 2
+
+
+def test_edited_record_is_reported_at_its_event():
+    events = _recorded_chain({"type": "synthetic"}, _assessment_event())
+
+    report = verify_audit(events, (), [_assessment(verdict="allow")])
+
+    assert not report.valid
+    assert report.failure == "record differs from its audit event"
+    assert report.failed_seq == 2
+
+
+def test_record_without_event_is_reported():
+    events = _recorded_chain(_assessment_event())
+
+    report = verify_audit(events, (), [_assessment(), _assessment("forged")])
+
+    assert report.failure == "record without audit event"
+    assert report.failed_seq is None
+
+
+def test_event_without_record_is_reported():
+    events = _recorded_chain(_assessment_event("a1"), _assessment_event("a2"))
+
+    report = verify_audit(events, (), [_assessment("a1")])
+
+    assert report.failure == "audit event without record"
+    assert report.failed_seq == 2
+
+
+def test_chain_failure_is_reported_before_records():
+    events = _recorded_chain(_assessment_event())
+    events[0] = replace(events[0], hash="f" * 64)
+
+    report = verify_audit(events, (), [])
+
+    assert report.failure == "event hash does not match its content"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "not json",
+        canonical_json(["a list"]),
+        canonical_json({"seq": 1, "type": "assessment.recorded", "data": "x"}),
+        canonical_json(
+            {"seq": 1, "type": "assessment.recorded", "data": {"assessment_id": [1]}}
+        ),
+    ],
+)
+def test_unusable_event_bodies_are_not_indexed(body):
+    events = _recorded_chain(body)
+
+    report = verify_audit(events, (), [])
+
+    if not body.startswith("{"):
+        assert report.failure == "event body does not match its sequence"
+    else:
+        assert report.valid
+
+
+def test_without_records_only_the_chain_is_verified():
+    events = _recorded_chain(_assessment_event())
+
+    assert verify_audit(events).valid
+
+
+@pytest.mark.parametrize(
+    ("event_type", "fields", "message"),
+    [
+        ("unknown", {}, "Unknown audited record type"),
+        ("assessment.recorded", {"verdict": "allow"}, "key fields"),
+    ],
+)
+def test_audited_record_rejects_invalid_values(event_type, fields, message):
+    with pytest.raises(ValueError, match=message):
+        AuditedRecord(event_type, fields)
+
+
+def test_use_cases_verify_records_when_given():
+    events = _recorded_chain(_assessment_event())
+    edited = Records([_assessment(verdict="allow")])
+    checkpoints = Checkpoints()
+
+    report = VerifyAuditChain(Events(events), checkpoints, edited).execute()
+    with pytest.raises(AuditChainBrokenError, match="broken at 1"):
+        RecordAuditCheckpoint(
+            Events(events), checkpoints, lambda: _NOW, edited
+        ).execute()
+
+    assert report.failure == "record differs from its audit event"
+    assert checkpoints.stored == []
+    intact = Records([_assessment()])
+    assert VerifyAuditChain(Events(events), checkpoints, intact).execute().valid

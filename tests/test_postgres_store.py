@@ -9,7 +9,9 @@ import json
 import os
 import secrets
 import shutil
+import sqlite3
 import threading
+from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -22,9 +24,11 @@ from psycopg.conninfo import make_conninfo
 from pydantic import ValidationError
 
 from app import cli
+from app.application.explain_decision import ExplainDecision
 from app.core.config import Settings
 from app.core.tracing import current_trace_id
-from app.domain.audit import AuditCheckpoint, verify_chain
+from app.domain.audit import AuditCheckpoint, verify_audit, verify_chain
+from app.domain.fairness_monitor import MonitorPolicy, SelectionCounts
 from app.domain.qa import (
     Assessment,
     PolicyVersionConflictError,
@@ -33,6 +37,8 @@ from app.domain.qa import (
     Verdict,
 )
 from app.domain.qa_sampling import QaSample, QaSampleNotFoundError, QaSamplingPolicy
+from app.domain.rag import RagBlock, RagPolicy, RagTiming, RetainedRagContent
+from app.domain.recommender import RecommenderPolicy
 from app.domain.resolution import (
     CaseType,
     ProtectedContentUnavailableError,
@@ -44,6 +50,7 @@ from app.domain.resolution import (
 from app.domain.review import (
     RetainedQaContent,
     RetainedQaPair,
+    RetainedRecommendation,
     ReviewCase,
     ReviewCaseIntegrityError,
 )
@@ -64,12 +71,14 @@ from app.infrastructure.postgres_store import (
     APPEND_ONLY_TABLES,
     InsecureDatabaseRoleError,
     PostgresAssessmentRepository,
+    PostgresAuditedRecordRepository,
     PostgresAuditEventRepository,
     PostgresDatabase,
     PostgresQaDeliveryRepository,
     PostgresReviewCaseRepository,
     PostgresReviewResolutionRepository,
 )
+from app.infrastructure.sqlite_assessment_repository import SqliteAssessmentRepository
 from app.main import create_app, create_review_cases, create_storage
 
 ADMIN_URL = os.environ.get("GOVERNANCE_TEST_POSTGRES_URL")
@@ -249,6 +258,7 @@ def test_migrations_apply_once_and_are_recorded(empty_store):
     assert apply_migrations(empty_store.migrator_url) == (
         "0001_audit_store",
         "0002_protected_content",
+        "0003_recommender_audit",
     )
     assert apply_migrations(empty_store.migrator_url) == ()
     with psycopg.connect(empty_store.app_url) as connection:
@@ -912,7 +922,11 @@ def test_cli_migrates_verifies_and_checkpoints(
 
     assert _run_cli(monkeypatch, url, None, "migrate") == 0
     assert json.loads(capsys.readouterr().out) == {
-        "applied": ["0001_audit_store", "0002_protected_content"]
+        "applied": [
+            "0001_audit_store",
+            "0002_protected_content",
+            "0003_recommender_audit",
+        ]
     }
     _save_suspended(empty_store.database)
     audit = empty_store.audit_url
@@ -1186,3 +1200,312 @@ def test_cli_purges_expired_content(store, monkeypatch, capsys):
 
     assert _run_cli(monkeypatch, store.app_url, None, "purge-expired") == 0
     assert json.loads(capsys.readouterr().out) == {"purged": 1}
+
+
+# Recommendations and RAG (migration 0003)
+
+_RECOMMENDER = RecommenderPolicy(
+    "draft-3", 0.5, 2, 0.3, 0.9, "fair", "retain", "low_visibility", "unknown", True
+)
+_MONITOR = ("draft-1", MonitorPolicy(1, 1, 0.8, (-0.1, 0.1), "pool", 0.13, 1, 1))
+_RERANK = {"weight": 0.4, "min_protected_share": 0.3}
+_RANKING = json.dumps({"recommendations": [{"rank": 1, "final_score": 0.9}]})
+_AUDIT = {"status": 200, "team_hmac": ["a" * 64], "rerank": _RERANK, "list_size": 3}
+
+
+def _recommendation(verdict=Verdict.SUSPEND):
+    record = _record(verdict, _RECOMMENDER)
+    case = None
+    if verdict is Verdict.SUSPEND:
+        content = RetainedRecommendation(_RANKING, (1,), "allow", True)
+        case = ReviewCase(record.review_case_id, record.assessment_id, _NOW, content)
+    return record, case
+
+
+def test_recommendation_and_its_audit_survive_reopening(store):
+    record, case = _recommendation()
+    PostgresAssessmentRepository(store.database).save(record, case, _AUDIT)
+
+    repository = PostgresAssessmentRepository(store.reopen())
+    assert repository.get(record.assessment_id) == record
+    assert repository.applied_parameters(record.assessment_id) == _RERANK
+    assert PostgresReviewCaseRepository(store.reopen()).get(case.case_id) == case
+    assert repository.applied_parameters(str(uuid4())) is None
+    audited = [e for e in store.events() if e["type"] == "recommendation.audited"]
+    assert audited[0]["data"]["assessment_id"] == record.assessment_id
+    assert verify_chain(PostgresAuditEventRepository(store.database).events()).valid
+
+
+def test_recommendation_without_audit_has_no_applied_parameters(store):
+    record, _ = _recommendation(Verdict.DENY)
+    PostgresAssessmentRepository(store.database).save(record, None)
+    repository = PostgresAssessmentRepository(store.database)
+    assert repository.applied_parameters(record.assessment_id) is None
+    assert store.count("recommender_audit") == 0
+
+
+def test_tampered_recommendation_audit_is_detected(store):
+    record, _ = _recommendation(Verdict.ALLOW)
+    PostgresAssessmentRepository(store.database).save(record, None, _AUDIT)
+    store.admin_execute("ALTER TABLE recommender_audit DISABLE TRIGGER USER")
+    store.admin_execute(
+        "UPDATE recommender_audit SET metadata_json = %s",
+        (json.dumps(_AUDIT | {"rerank": {"weight": 0.0}}),),
+    )
+    with pytest.raises(ValueError, match="audit digest mismatch"):
+        PostgresAssessmentRepository(store.database).applied_parameters(
+            record.assessment_id
+        )
+
+
+def test_malformed_rerank_is_refused(store):
+    record, _ = _recommendation(Verdict.ALLOW)
+    PostgresAssessmentRepository(store.database).save(
+        record, None, _AUDIT | {"rerank": [1]}
+    )
+    with pytest.raises(ValueError, match="malformed"):
+        PostgresAssessmentRepository(store.database).applied_parameters(
+            record.assessment_id
+        )
+
+
+def _monitored(repository, counts):
+    requested = []
+
+    def build(require_review):
+        requested.append(require_review)
+        verdict = Verdict.SUSPEND if require_review else Verdict.ALLOW
+        return _recommendation(verdict)
+
+    record, _ = repository.save_monitored_recommendation(
+        _MONITOR, _RECOMMENDER.version, counts, build, _AUDIT
+    )
+    return requested[0], record
+
+
+_OBSERVED = (
+    SelectionCounts(1, 5, 10, 10),  # out of threshold: escalates
+    SelectionCounts(5, 5, 10, 10),  # within: returns, still reviewed
+    SelectionCounts(5, 5, 10, 10),  # automatic again
+)
+
+
+def test_monitor_matches_the_sqlite_store_and_is_audited(store, tmp_path):
+    postgres = PostgresAssessmentRepository(store.database)
+    sqlite = SqliteAssessmentRepository(tmp_path / "monitor.sqlite3")
+
+    observed = [_monitored(postgres, counts) for counts in _OBSERVED]
+    expected = [_monitored(sqlite, counts)[0] for counts in _OBSERVED]
+
+    assert [review for review, _ in observed] == expected == [True, True, False]
+    rows = store.admin_execute(
+        "SELECT sequence, window_json, control_json, completed_json "
+        "FROM recommender_monitor_observations ORDER BY sequence"
+    )
+    assert [row[0] for row in rows] == [1, 2, 3]
+    with closing(sqlite3.connect(tmp_path / "monitor.sqlite3")) as connection:
+        local = connection.execute(
+            "SELECT sequence, window_json, control_json, completed_json "
+            "FROM recommender_monitor_observations ORDER BY sequence"
+        ).fetchall()
+    assert rows == local
+    last = observed[-1][1].assessment_id
+    metadata = store.admin_execute(
+        "SELECT metadata_json FROM recommender_audit WHERE assessment_id = %s",
+        (last,),
+    )[0][0]
+    assert json.loads(metadata)["monitor_sequence"] == 3
+    types = [event["type"] for event in store.events()]
+    assert types.count("recommender_monitor.observed") == 3
+    assert types.count("policy.registered") == 2  # monitor and recommender
+
+
+def test_failed_monitored_build_leaves_no_observation(store):
+    def build(require_review):
+        raise ValueError("synthetic failure")
+
+    with pytest.raises(ValueError, match="synthetic failure"):
+        PostgresAssessmentRepository(store.database).save_monitored_recommendation(
+            _MONITOR, _RECOMMENDER.version, _OBSERVED[0], build, _AUDIT
+        )
+    assert store.count("recommender_monitor_observations") == 0
+    assert store.count("audit_events") == 0
+
+
+def test_rag_decision_and_retained_answer_survive_reopening(store):
+    policy = RagPolicy("rag-ask-review", "draft-1")
+    record = _record(policy=policy)
+    content = RetainedRagContent(
+        "Synthetic question?",
+        "Synthetic answer [1].",
+        (RagBlock("1", "Synthetic title", "Synthetic block."),),
+        RagTiming(1, 2, 3, 6),
+    )
+    case = ReviewCase(record.review_case_id, record.assessment_id, _NOW, content)
+    PostgresAssessmentRepository(store.database).save(record, case)
+
+    assert (
+        PostgresAssessmentRepository(store.reopen()).get(record.assessment_id) == record
+    )
+    assert PostgresReviewCaseRepository(store.reopen()).get(case.case_id) == case
+    (snapshot,) = store.admin_execute(
+        "SELECT snapshot_json FROM policies WHERE policy_id = 'rag-ask-review'"
+    )[0]
+    assert json.loads(snapshot)["kind"] == "rag"
+    assert "Synthetic" not in json.dumps(store.events())
+
+
+def test_recommender_and_rag_routes_use_postgres(store, tmp_path):
+    settings = _settings(
+        store,
+        tmp_path,
+        recommender_upstream_base_url="http://recommender.test",
+        recommender_hmac_key="synthetic-test-material-of-at-least-32-bytes",
+        rag_upstream_base_url="http://rag.test",
+        rag_release_key="synthetic-test-material-of-at-least-32-bytes",
+    )
+    application = create_app(settings)
+    state = application.state
+    assert isinstance(state.recommender_assessments, PostgresAssessmentRepository)
+    assert state.rag is not None
+    assert state.decision_explainer is not None
+
+
+def test_recommendation_is_explained_from_postgres_until_purged(store):
+    record, case = _recommendation()
+    expiring = store.reopen(retention=timedelta(0))
+    PostgresAssessmentRepository(expiring).save(record, case, _AUDIT)
+    explainer = ExplainDecision(
+        PostgresAssessmentRepository(store.database),
+        PostgresReviewCaseRepository(store.database),
+        PostgresAssessmentRepository(store.database),
+    )
+
+    explained = explainer.execute(record.assessment_id)
+    assert explained.applied_parameters["min_protected_share"] == 0.3
+    assert [row.final_score for row in explained.evidence.ranking] == [0.9]
+
+    store.database.purge_expired()
+    purged = explainer.execute(record.assessment_id)
+    assert purged.evidence is None
+    assert purged.assessment == record
+
+
+# Stored records against their events (H-I01, 2026-12-04)
+
+
+def _every_record_type(store):
+    record = _save_suspended(store.database)
+    PostgresReviewResolutionRepository(store.database).save(_resolution(record))
+    deliveries, identifiers = _delivered(store)
+    sample = _sample(identifiers)
+    deliveries.save(sample)
+    deliveries.save_review(sample.sample_id, identifiers[0], {"outcome": "confirm"})
+    _monitored(PostgresAssessmentRepository(store.database), _OBSERVED[0])
+    return record
+
+
+def _verify_records(store):
+    audit = PostgresDatabase(store.audit_url)
+    return verify_audit(
+        PostgresAuditEventRepository(audit).events(),
+        (),
+        PostgresAuditedRecordRepository(audit).records(),
+    )
+
+
+def test_records_of_every_type_match_their_events(store):
+    _every_record_type(store)
+
+    report = _verify_records(store)
+
+    assert report.valid
+    types = {event["type"] for event in store.events()}
+    assert types >= {
+        "policy.registered",
+        "assessment.recorded",
+        "review_case.opened",
+        "review.resolved",
+        "recommendation.audited",
+        "recommender_monitor.observed",
+        "qa.delivery.prepared",
+        "qa.sample.created",
+        "qa.sample.reviewed",
+    }
+
+
+@pytest.mark.parametrize(
+    ("table", "statement", "failure"),
+    [
+        (
+            "assessments",
+            "UPDATE assessments SET verdict = 'allow', reason_codes_json = '[]' "
+            "WHERE verdict = 'suspend'",
+            "record differs from its audit event",
+        ),
+        (
+            "policies",
+            "UPDATE policies SET snapshot_json = snapshot_json || ' '",
+            "record differs from its audit event",
+        ),
+        (
+            "recommender_audit",
+            "UPDATE recommender_audit SET metadata_json = '{}'",
+            "record differs from its audit event",
+        ),
+        (
+            "review_resolutions",
+            "DELETE FROM review_resolutions",
+            "audit event without record",
+        ),
+        (
+            "recommender_monitor_observations",
+            "UPDATE recommender_monitor_observations SET control_json = '{}'",
+            "record differs from its audit event",
+        ),
+        (
+            "qa_samples",
+            "UPDATE qa_samples SET snapshot_json = snapshot_json || ' '",
+            "record differs from its audit event",
+        ),
+    ],
+)
+def test_privileged_record_edit_is_detected(store, table, statement, failure):
+    _every_record_type(store)
+    store.admin_execute(
+        sql.SQL("ALTER TABLE {} DISABLE TRIGGER USER").format(sql.Identifier(table))
+    )
+    store.admin_execute(statement)
+
+    report = _verify_records(store)
+
+    assert report.failure == failure
+    assert verify_chain(PostgresAuditEventRepository(store.database).events()).valid
+
+
+def test_record_without_event_is_detected(store):
+    record = _save_suspended(store.database)
+    store.admin_execute(
+        "INSERT INTO assessments SELECT %s, created_at, policy_id, policy_version, "
+        "'allow', '[]' FROM assessments WHERE assessment_id = %s",
+        (str(uuid4()), record.assessment_id),
+    )
+
+    assert _verify_records(store).failure == "record without audit event"
+
+
+def test_cli_verify_reports_an_edited_decision(store, tmp_path, monkeypatch, capsys):
+    _save_suspended(store.database)
+    checkpoints = tmp_path / "checkpoints.jsonl"
+    audit = store.audit_url
+    assert _run_cli(monkeypatch, audit, checkpoints, "checkpoint-audit") == 0
+    capsys.readouterr()
+    store.admin_execute("ALTER TABLE assessments DISABLE TRIGGER USER")
+    store.admin_execute("UPDATE assessments SET verdict = 'allow'")
+
+    assert _run_cli(monkeypatch, audit, checkpoints, "verify-audit") == 1
+    assert json.loads(capsys.readouterr().out)["failure"] == (
+        "record differs from its audit event"
+    )
+    assert _run_cli(monkeypatch, audit, checkpoints, "checkpoint-audit") == 1
+    assert len(FileCheckpointRepository(checkpoints).load()) == 1

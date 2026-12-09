@@ -1,6 +1,6 @@
 import hashlib
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
@@ -10,11 +10,17 @@ import psycopg
 from psycopg import errors
 
 from app.core.tracing import current_trace_id
-from app.domain.audit import GENESIS_HASH, AuditEvent, canonical_json, chain_hash
+from app.domain.audit import (
+    GENESIS_HASH,
+    AuditedRecord,
+    AuditEvent,
+    canonical_json,
+    chain_hash,
+)
+from app.domain.fairness_monitor import MonitorPolicy, SelectionCounts
 from app.domain.qa import (
     Assessment,
     PolicyVersionConflictError,
-    QaPolicy,
     RecordedAssessment,
     Verdict,
 )
@@ -41,9 +47,15 @@ from app.infrastructure.postgres_migrations import require_current_schema
 from app.infrastructure.sqlite_assessment_repository import (
     SUMMARY_QUERY,
     _content_json,
+    _policy_fields,
     _read_content,
+    _read_policy,
     _sha256,
     read_summaries,
+)
+from app.infrastructure.sqlite_fairness_monitor import (
+    PRIOR_OBSERVATION,
+    next_observation,
 )
 
 _AUDIT_LOCK = 7_301_202_602
@@ -57,6 +69,8 @@ APPEND_ONLY_TABLES = (
     "qa_samples",
     "qa_sample_reviews",
     "audit_events",
+    "recommender_audit",
+    "recommender_monitor_observations",
 )
 # Retention may delete expired rows here; nothing may update or truncate them.
 PURGEABLE_TABLE = "protected_content"
@@ -203,21 +217,117 @@ class PostgresDatabase:
             yield _AuditTrail(connection)
 
 
-def _policy_snapshot(policy: QaPolicy) -> str:
-    fields = asdict(policy)
-    if not policy.allow_complete:
-        # Same bytes as the SQLite store for review-only policies.
-        del fields["allow_complete"]
+def _snapshot(fields: dict[str, object]) -> str:
+    # Same bytes as the SQLite store, so digests match across stores.
     return json.dumps(fields, sort_keys=True, separators=(",", ":"))
 
 
+Build = Callable[[bool], tuple[RecordedAssessment, ReviewCase | None]]
+
+
 class PostgresAssessmentRepository:
-    """Decision metadata and the linked case ID, never retained content."""
+    """Decision metadata and the linked case ID, never retained content.
+
+    Stores Q&A, recommendation and RAG decisions, plus the recommender audit
+    evidence and the fairness monitor's observations.
+    """
 
     def __init__(self, database: PostgresDatabase) -> None:
         self._database = database
 
-    def save(self, record: RecordedAssessment, review_case: ReviewCase | None) -> None:
+    def save(
+        self,
+        record: RecordedAssessment,
+        review_case: ReviewCase | None,
+        recommendation_audit: dict[str, object] | None = None,
+    ) -> None:
+        with self._database.audited() as trail:
+            self._save(trail, record, review_case, recommendation_audit)
+
+    def save_monitored_recommendation(
+        self,
+        monitor: tuple[str, MonitorPolicy],
+        recommender_version: str,
+        counts: SelectionCounts,
+        build: Build,
+        audit: dict[str, object],
+    ) -> tuple[RecordedAssessment, ReviewCase | None]:
+        version, policy = monitor
+        with self._database.audited() as trail:
+            self._register_policy(
+                trail, "recommender-monitor", version, _snapshot(asdict(policy))
+            )
+            require_review, sequence = self._observe(
+                trail, version, policy, recommender_version, counts
+            )
+            record, case = build(require_review)
+            self._save(trail, record, case, audit | {"monitor_sequence": sequence})
+        return record, case
+
+    @staticmethod
+    def _observe(
+        trail: _AuditTrail,
+        version: str,
+        policy: MonitorPolicy,
+        recommender_version: str,
+        counts: SelectionCounts,
+    ) -> tuple[bool, int]:
+        # The audit lock serializes writers, so max + 1 cannot collide.
+        prior = trail.connection.execute(PRIOR_OBSERVATION).fetchone()
+        require_review, observation = next_observation(
+            prior, version, policy, recommender_version, counts
+        )
+        (sequence,) = trail.connection.execute(
+            "INSERT INTO recommender_monitor_observations VALUES ("
+            "(SELECT coalesce(max(sequence), 0) + 1 "
+            "FROM recommender_monitor_observations), %s, %s, %s, %s, %s) "
+            "RETURNING sequence",
+            (version, recommender_version, *observation),
+        ).fetchone()
+        trail.append(
+            "recommender_monitor.observed",
+            {
+                "sequence": sequence,
+                "monitor_version": version,
+                "recommender_version": recommender_version,
+                "observation_sha256": _sha256(canonical_json(list(observation))),
+                "require_review": require_review,
+            },
+        )
+        return require_review, sequence
+
+    @staticmethod
+    def _register_policy(
+        trail: _AuditTrail, policy_id: str, version: str, snapshot: str
+    ) -> str:
+        digest = _sha256(snapshot)
+        inserted = trail.connection.execute(
+            "INSERT INTO policies VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
+            (policy_id, version, snapshot, digest),
+        ).rowcount
+        stored = trail.connection.execute(
+            "SELECT snapshot_json, sha256 FROM policies "
+            "WHERE policy_id = %s AND version = %s",
+            (policy_id, version),
+        ).fetchone()
+        if stored != (snapshot, digest):
+            raise PolicyVersionConflictError(
+                "Policy content changed without a new version"
+            )
+        if inserted:
+            trail.append(
+                "policy.registered",
+                {"policy_id": policy_id, "version": version, "sha256": digest},
+            )
+        return digest
+
+    def _save(
+        self,
+        trail: _AuditTrail,
+        record: RecordedAssessment,
+        review_case: ReviewCase | None,
+        recommendation_audit: dict[str, object] | None,
+    ) -> None:
         require_review_case_link(record, review_case)
         policy = record.policy
         assessment = record.assessment
@@ -226,57 +336,49 @@ class PostgresAssessmentRepository:
             policy.version,
         ):
             raise ValueError("Assessment and policy identities must match")
-        snapshot = _policy_snapshot(policy)
-        digest = _sha256(snapshot)
-        with self._database.audited() as trail:
-            inserted = trail.connection.execute(
-                "INSERT INTO policies VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
-                (policy.policy_id, policy.version, snapshot, digest),
-            ).rowcount
-            stored = trail.connection.execute(
-                "SELECT snapshot_json, sha256 FROM policies "
-                "WHERE policy_id = %s AND version = %s",
-                (policy.policy_id, policy.version),
-            ).fetchone()
-            if stored != (snapshot, digest):
-                raise PolicyVersionConflictError(
-                    "Policy content changed without a new version"
-                )
-            if inserted:
-                trail.append(
-                    "policy.registered",
-                    {
-                        "policy_id": policy.policy_id,
-                        "version": policy.version,
-                        "sha256": digest,
-                    },
-                )
+        digest = self._register_policy(
+            trail, policy.policy_id, policy.version, _snapshot(_policy_fields(policy))
+        )
+        trail.connection.execute(
+            "INSERT INTO assessments VALUES (%s, %s, %s, %s, %s, %s)",
+            (
+                record.assessment_id,
+                record.created_at,
+                policy.policy_id,
+                policy.version,
+                assessment.verdict.value,
+                json.dumps(assessment.reason_codes),
+            ),
+        )
+        trail.append(
+            "assessment.recorded",
+            {
+                "assessment_id": record.assessment_id,
+                "created_at": record.created_at.isoformat(),
+                "policy_id": policy.policy_id,
+                "policy_version": policy.version,
+                "policy_sha256": digest,
+                "verdict": assessment.verdict.value,
+                "reason_codes": list(assessment.reason_codes),
+                "review_case_id": record.review_case_id,
+            },
+        )
+        if review_case is not None:
+            self._open_case(trail, review_case)
+        if recommendation_audit is not None:
+            metadata = canonical_json(recommendation_audit)
+            metadata_digest = _sha256(metadata)
             trail.connection.execute(
-                "INSERT INTO assessments VALUES (%s, %s, %s, %s, %s, %s)",
-                (
-                    record.assessment_id,
-                    record.created_at,
-                    policy.policy_id,
-                    policy.version,
-                    assessment.verdict.value,
-                    json.dumps(assessment.reason_codes),
-                ),
+                "INSERT INTO recommender_audit VALUES (%s, %s, %s)",
+                (record.assessment_id, metadata, metadata_digest),
             )
             trail.append(
-                "assessment.recorded",
+                "recommendation.audited",
                 {
                     "assessment_id": record.assessment_id,
-                    "created_at": record.created_at.isoformat(),
-                    "policy_id": policy.policy_id,
-                    "policy_version": policy.version,
-                    "policy_sha256": digest,
-                    "verdict": assessment.verdict.value,
-                    "reason_codes": list(assessment.reason_codes),
-                    "review_case_id": record.review_case_id,
+                    "metadata_sha256": metadata_digest,
                 },
             )
-            if review_case is not None:
-                self._open_case(trail, review_case)
 
     def _open_case(self, trail: _AuditTrail, review_case: ReviewCase) -> None:
         content_digest = self._database.seal(
@@ -325,12 +427,28 @@ class PostgresAssessmentRepository:
         return RecordedAssessment(
             identifier,
             _utc(created_at),
-            QaPolicy(**json.loads(snapshot)),
+            _read_policy(snapshot),
             Assessment(
                 Verdict(verdict), policy_id, version, tuple(json.loads(reasons))
             ),
             case_id,
         )
+
+    def applied_parameters(self, assessment_id: str) -> dict[str, object] | None:
+        with self._database.connect() as connection:
+            row = connection.execute(
+                "SELECT metadata_json, metadata_sha256 FROM recommender_audit "
+                "WHERE assessment_id = %s",
+                (assessment_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        if _sha256(row[0]) != row[1]:
+            raise ValueError("Stored recommendation audit digest mismatch")
+        rerank = json.loads(row[0]).get("rerank")
+        if rerank is not None and not isinstance(rerank, dict):
+            raise ValueError("Stored rerank parameters are malformed")
+        return rerank
 
 
 class PostgresReviewCaseRepository:
@@ -700,3 +818,135 @@ class PostgresAuditEventRepository:
             )
             for seq, body, prev_hash, digest in cursor:
                 yield AuditEvent(seq, body, prev_hash, digest)
+
+
+def _checked(digest: str, text: str) -> str | None:
+    """A stored digest only if it still matches its stored text."""
+    return digest if _sha256(text) == digest else None
+
+
+_RECORD_QUERIES: dict[str, str] = {
+    "policy.registered": (
+        "SELECT policy_id, version, sha256, snapshot_json FROM policies"
+    ),
+    "assessment.recorded": (
+        "SELECT a.assessment_id, a.created_at, a.policy_id, a.policy_version, "
+        "p.sha256, a.verdict, a.reason_codes_json, r.case_id "
+        "FROM assessments a JOIN policies p "
+        "ON a.policy_id = p.policy_id AND a.policy_version = p.version "
+        "LEFT JOIN review_cases r ON r.assessment_id = a.assessment_id"
+    ),
+    "review_case.opened": (
+        "SELECT case_id, assessment_id, created_at, content_sha256 FROM review_cases"
+    ),
+    "review.resolved": (
+        "SELECT resolution_id, case_id, outcome, resolved_at, expires_at, "
+        "supervisor_identity_id, justification_sha256, modified_content_sha256 "
+        "FROM review_resolutions"
+    ),
+    "recommendation.audited": (
+        "SELECT assessment_id, metadata_sha256, metadata_json FROM recommender_audit"
+    ),
+    "recommender_monitor.observed": (
+        "SELECT sequence, monitor_version, recommender_version, window_json, "
+        "control_json, completed_json FROM recommender_monitor_observations"
+    ),
+    "qa.delivery.prepared": (
+        "SELECT d.assessment_id, d.prepared_at, d.response_sha256, "
+        "c.assessment_id IS NOT NULL FROM qa_deliveries d "
+        "LEFT JOIN qa_delivery_content c ON c.assessment_id = d.assessment_id"
+    ),
+    "qa.sample.created": "SELECT sample_id, snapshot_json FROM qa_samples",
+    "qa.sample.reviewed": (
+        "SELECT sample_id, assessment_id, decision_sha256, resolved_at "
+        "FROM qa_sample_reviews"
+    ),
+}
+
+
+def _record_fields(event_type: str, row: tuple) -> dict[str, object]:
+    """Shape a stored row like the data its event recorded."""
+    if event_type == "policy.registered":
+        policy_id, version, digest, snapshot = row
+        return {
+            "policy_id": policy_id,
+            "version": version,
+            "sha256": _checked(digest, snapshot),
+        }
+    if event_type == "assessment.recorded":
+        identifier, created_at, policy_id, version, digest, verdict, reasons = row[:7]
+        return {
+            "assessment_id": identifier,
+            "created_at": _utc(created_at).isoformat(),
+            "policy_id": policy_id,
+            "policy_version": version,
+            "policy_sha256": digest,
+            "verdict": verdict,
+            "reason_codes": json.loads(reasons),
+            "review_case_id": row[7],
+        }
+    if event_type == "review_case.opened":
+        case_id, assessment_id, created_at, digest = row
+        return {
+            "case_id": case_id,
+            "assessment_id": assessment_id,
+            "created_at": _utc(created_at).isoformat(),
+            "content_sha256": digest,
+        }
+    if event_type == "review.resolved":
+        identifier, case_id, outcome, resolved_at, expires_at = row[:5]
+        return {
+            "resolution_id": identifier,
+            "case_id": case_id,
+            "outcome": outcome,
+            "resolved_at": _utc(resolved_at).isoformat(),
+            "expires_at": _utc(expires_at).isoformat(),
+            "supervisor_identity_id": row[5],
+            "justification_sha256": row[6],
+            "modified_content_sha256": row[7],
+        }
+    if event_type == "recommendation.audited":
+        assessment_id, digest, metadata = row
+        return {
+            "assessment_id": assessment_id,
+            "metadata_sha256": _checked(digest, metadata),
+        }
+    if event_type == "recommender_monitor.observed":
+        sequence, monitor_version, recommender_version, *observation = row
+        return {
+            "sequence": sequence,
+            "monitor_version": monitor_version,
+            "recommender_version": recommender_version,
+            "observation_sha256": _sha256(canonical_json(observation)),
+        }
+    if event_type == "qa.delivery.prepared":
+        assessment_id, prepared_at, digest, retained = row
+        return {
+            "assessment_id": assessment_id,
+            "prepared_at": _utc(prepared_at).isoformat(),
+            "response_sha256": digest,
+            "content_retained": retained,
+        }
+    if event_type == "qa.sample.created":
+        sample_id, snapshot = row
+        return {"sample_id": sample_id, "snapshot_sha256": _sha256(snapshot)}
+    sample_id, assessment_id, digest, resolved_at = row
+    return {
+        "sample_id": sample_id,
+        "assessment_id": assessment_id,
+        "decision_sha256": digest,
+        "resolved_at": _utc(resolved_at).isoformat(),
+    }
+
+
+class PostgresAuditedRecordRepository:
+    """Domain records as their events describe them, for `verify-audit`."""
+
+    def __init__(self, database: PostgresDatabase) -> None:
+        self._database = database
+
+    def records(self) -> Iterator[AuditedRecord]:
+        with self._database.connect() as connection:
+            for event_type, query in _RECORD_QUERIES.items():
+                for row in connection.execute(query):
+                    yield AuditedRecord(event_type, _record_fields(event_type, row))

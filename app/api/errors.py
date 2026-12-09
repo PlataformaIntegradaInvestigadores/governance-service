@@ -14,11 +14,13 @@ from app.domain.resolution import (
     ReviewCaseExpiredError,
     ReviewCaseNotFoundError,
 )
+from app.domain.review import ReviewCaseIntegrityError
 from app.domain.supervision import (
     AdminTokenRejectedError,
     AdminVerifierUnavailableError,
     AuthenticationError,
 )
+from app.infrastructure.content_cipher import ContentKeyUnavailableError
 
 
 class SupervisionNotConfiguredError(Exception):
@@ -48,6 +50,10 @@ _ERRORS: dict[type[Exception], tuple[int, str]] = {
     AdminVerifierUnavailableError: (503, "ADMIN_VERIFIER_UNAVAILABLE"),
     SupervisionNotConfiguredError: (503, "SUPERVISION_NOT_CONFIGURED"),
     ExplanationUnavailableError: (503, "EXPLANATION_UNAVAILABLE"),
+    # A missing or retired key is a configuration fault, not lost content.
+    ContentKeyUnavailableError: (503, "CONTENT_KEY_UNAVAILABLE"),
+    # Stored content or digests no longer match: fail closed, never release.
+    ReviewCaseIntegrityError: (500, "INTEGRITY_CHECK_FAILED"),
 }
 
 

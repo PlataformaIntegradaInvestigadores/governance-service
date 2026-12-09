@@ -61,7 +61,7 @@ from app.infrastructure.sqlite_assessment_repository import (
 
 @dataclass(frozen=True)
 class Storage:
-    assessments: AssessmentRepository
+    assessments: SqliteAssessmentRepository | PostgresAssessmentRepository
     review_cases: ReviewCaseRepository
     resolutions: ReviewResolutionRepository
     deliveries: SqliteQaDeliveryRepository | PostgresQaDeliveryRepository
@@ -132,25 +132,24 @@ def create_review_cases(
     )
 
 
-def create_decision_explainer(settings: Settings) -> ExplainDecision | None:
-    if settings.database is None:
+def create_decision_explainer(storage: Storage | None) -> ExplainDecision | None:
+    if storage is None:
         return None
-    assessments = SqliteAssessmentRepository(settings.database)
     return ExplainDecision(
-        assessments, SqliteReviewCaseRepository(settings.database), assessments
+        storage.assessments, storage.review_cases, storage.assessments
     )
 
 
 def create_rag_routes(
-    settings: Settings,
+    settings: Settings, storage: Storage | None
 ) -> governed_rag.RagRouteDependencies | None:
-    if settings.rag_upstream_base_url is None:
+    if settings.rag_upstream_base_url is None or storage is None:
         return None
     return governed_rag.RagRouteDependencies(
         RagUpstream(str(settings.rag_upstream_base_url), settings.rag_timeout_seconds),
         RecordRagAssessment(
             RagPolicyFileRepository(settings.rag_policy_path),
-            SqliteAssessmentRepository(settings.database),
+            storage.assessments,
         ),
         settings.rag_release_key.get_secret_value().encode(),
     )
@@ -169,10 +168,12 @@ def create_app(
     )
     application.state.settings = settings
     storage = create_storage(settings)
-    application.state.rag = rag if rag is not None else create_rag_routes(settings)
+    application.state.rag = (
+        rag if rag is not None else create_rag_routes(settings, storage)
+    )
     application.state.authorize_supervisor = create_supervisor_authorizer(settings)
     application.state.review_cases = create_review_cases(settings, storage)
-    application.state.decision_explainer = create_decision_explainer(settings)
+    application.state.decision_explainer = create_decision_explainer(storage)
     application.state.qa_upstream = None
     application.state.qa_release_key = None
     application.state.qa_deliveries = None
@@ -182,9 +183,7 @@ def create_app(
             str(settings.recommender_upstream_base_url),
             settings.recommender_timeout_seconds,
         )
-        application.state.recommender_assessments = SqliteAssessmentRepository(
-            settings.database
-        )
+        application.state.recommender_assessments = storage.assessments
         application.state.recommender_key = (
             settings.recommender_hmac_key.get_secret_value().encode()
         )

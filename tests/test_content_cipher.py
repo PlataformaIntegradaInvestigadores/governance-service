@@ -1,7 +1,9 @@
 import base64
 
 import pytest
+from fastapi.testclient import TestClient
 
+from app.core.config import Settings
 from app.domain.review import ReviewCaseIntegrityError
 from app.infrastructure.content_cipher import (
     ContentCipher,
@@ -9,6 +11,7 @@ from app.infrastructure.content_cipher import (
     SealedContent,
     parse_content_keys,
 )
+from app.main import create_app
 
 _KEY = base64.b64encode(b"k" * 32).decode()
 _OTHER = base64.b64encode(b"o" * 32).decode()
@@ -72,3 +75,39 @@ def test_invalid_key_configuration_is_rejected(value, message):
 def test_active_key_must_be_configured():
     with pytest.raises(ValueError, match="active content key"):
         ContentCipher({"k1": b"k" * 32}, "k2")
+
+
+def test_unavailable_key_is_a_503_without_detail():
+    application = create_app(Settings(_env_file=None))
+
+    @application.get("/api/v1/review-cases/{case_id}/sealed")
+    def open_case(case_id: str) -> None:
+        raise ContentKeyUnavailableError("Unknown content key 'retired-k1'")
+
+    response = TestClient(application).get("/api/v1/review-cases/c1/sealed")
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "code": "CONTENT_KEY_UNAVAILABLE",
+        "trace_id": response.headers["X-Trace-ID"],
+    }
+    assert response.headers["Cache-Control"] == "no-store"
+    assert "retired-k1" not in response.text
+
+
+def test_failed_integrity_check_is_a_coded_500_without_detail():
+    application = create_app(Settings(_env_file=None))
+
+    @application.get("/api/v1/review-cases/{case_id}/tampered")
+    def open_case(case_id: str) -> None:
+        raise ReviewCaseIntegrityError("Protected content failed authentication")
+
+    response = TestClient(application).get("/api/v1/review-cases/c1/tampered")
+
+    assert response.status_code == 500
+    assert response.json() == {
+        "code": "INTEGRITY_CHECK_FAILED",
+        "trace_id": response.headers["X-Trace-ID"],
+    }
+    assert response.headers["Cache-Control"] == "no-store"
+    assert "authentication" not in response.text

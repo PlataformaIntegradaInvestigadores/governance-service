@@ -3,6 +3,7 @@ from dataclasses import dataclass, replace
 from unicodedata import decimal
 
 _CITATION = re.compile(r"\[(\d+)\]")
+_PARAGRAPH_BREAK = re.compile(r"\n\s*\n")
 
 CITATION_WITHOUT_BLOCK = "RAG_CITATION_WITHOUT_BLOCK"
 CITATIONS_MISSING = "RAG_CITATIONS_MISSING"
@@ -72,6 +73,11 @@ class RetainedRagContent:
             else:
                 unresolved.append(position)
         return tuple(resolved), tuple(unresolved)
+
+    def paragraph_count(self) -> int:
+        """Nonblank paragraphs, separated by blank lines, as the reviewer sees them."""
+        parts = _PARAGRAPH_BREAK.split(self.answer_text)
+        return sum(bool(part.strip()) for part in parts)
 
     def correct(self, answer_text: str) -> "RetainedRagContent":
         result = replace(self, answer_text=answer_text)

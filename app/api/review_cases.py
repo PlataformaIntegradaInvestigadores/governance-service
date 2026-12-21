@@ -30,6 +30,7 @@ from app.domain.review import (
     RetainedQaPair,
     RetainedRecommendation,
 )
+from app.domain.rubric import ClaimLabel, DefectLabel, QuestionLabel, RubricLabel
 from app.domain.supervision import Supervisor
 
 router = APIRouter(prefix="/review-cases", tags=["Review cases"])
@@ -45,6 +46,15 @@ class _Pair(BaseModel):
 
     question: _Text
     answer: _Text
+
+
+class _RubricLabel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    position: Annotated[int, Field(strict=True, gt=0)]
+    claim: ClaimLabel | None = None
+    question: QuestionLabel | None = None
+    defect: DefectLabel | None = None
 
 
 class ResolutionRequest(BaseModel):
@@ -67,6 +77,9 @@ class ResolutionRequest(BaseModel):
     )
 
     answer_text: _Text | None = None
+    rubric_labels: list[_RubricLabel] | None = Field(
+        default=None, min_length=1, max_length=1000
+    )
 
     @field_validator("answer_text")
     @classmethod
@@ -120,6 +133,11 @@ def _resolution(resolution: ReviewResolution) -> dict:
             if resolution.proposed_outcome is not None
             else {}
         ),
+        **(
+            {"rubric_labels": [asdict(label) for label in resolution.rubric_labels]}
+            if resolution.rubric_labels
+            else {}
+        ),
     }
 
 
@@ -148,6 +166,10 @@ def _review_content(
     return {
         "qa_pairs": [asdict(pair) for pair in case_content.qa_pairs],
         "source_article_ids": list(case_content.source_article_ids),
+        "query": case_content.query,
+        "submitted_documents": [
+            asdict(document) for document in case_content.submitted_documents
+        ],
     }
 
 
@@ -253,6 +275,10 @@ def resolve_case(
         pairs,
         tuple(body.retained_ranks) if body.retained_ranks is not None else None,
         modified_rag_answer=body.answer_text,
+        rubric_labels=tuple(
+            RubricLabel(label.position, label.claim, label.question, label.defect)
+            for label in body.rubric_labels or ()
+        ),
     )
     response.status_code = 201 if result.created else 200
     response.headers.update(_NO_STORE)

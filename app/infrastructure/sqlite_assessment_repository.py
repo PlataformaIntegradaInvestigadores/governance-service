@@ -33,8 +33,10 @@ from app.domain.review import (
     RetainedRecommendation,
     ReviewCase,
     ReviewCaseIntegrityError,
+    SubmittedDocument,
     require_review_case_link,
 )
+from app.domain.rubric import ClaimLabel, DefectLabel, QuestionLabel, RubricLabel
 from app.domain.supervision import Supervisor
 from app.infrastructure.sqlite_fairness_monitor import (
     MONITOR_SCHEMA,
@@ -184,6 +186,11 @@ def _initialize(path: Path) -> None:
                 "CHECK ((departed_from_plan IS NULL) = (proposed_outcome IS NULL) "
                 "AND (departed_from_plan IS NULL OR departed_from_plan IN (0, 1)))"
             )
+        if "rubric_labels_json" not in columns:
+            connection.execute(
+                "ALTER TABLE review_resolutions ADD COLUMN rubric_labels_json TEXT "
+                "CHECK (rubric_labels_json IS NULL OR outcome <> 'expired')"
+            )
 
 
 def _migrate_assessment_verdicts(connection: sqlite3.Connection) -> None:
@@ -209,7 +216,7 @@ def _sha256(text: str) -> str:
 _RAG_KIND = "rag"
 
 
-def _canonical(document: dict) -> str:
+def _canonical(document: dict | list) -> str:
     return json.dumps(
         document, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     )
@@ -293,15 +300,18 @@ def _content_json(
                 "timing_ms": asdict(content.timing_ms),
             }
         )
-    return _canonical(
-        {
-            "qa_pairs": [
-                {"question": pair.question, "answer": pair.answer}
-                for pair in content.qa_pairs
-            ],
-            "source_article_ids": list(content.source_article_ids),
-        }
-    )
+    document = {
+        "qa_pairs": [asdict(pair) for pair in content.qa_pairs],
+        "source_article_ids": list(content.source_article_ids),
+    }
+    # Written only when present, so earlier content keeps its bytes and digest.
+    if content.query is not None:
+        document["query"] = content.query
+    if content.submitted_documents:
+        document["submitted_documents"] = [
+            asdict(submitted) for submitted in content.submitted_documents
+        ]
+    return _canonical(document)
 
 
 def _read_content(
@@ -332,6 +342,29 @@ def _read_content(
             for pair in document["qa_pairs"]
         ),
         tuple(document["source_article_ids"]),
+        document.get("query"),
+        tuple(
+            SubmittedDocument(**submitted)
+            for submitted in document.get("submitted_documents", ())
+        ),
+    )
+
+
+def _labels_json(labels: tuple[RubricLabel, ...]) -> str | None:
+    return _canonical([asdict(label) for label in labels]) if labels else None
+
+
+def _read_labels(labels_json: str | None) -> tuple[RubricLabel, ...]:
+    if labels_json is None:
+        return ()
+    return tuple(
+        RubricLabel(
+            label["position"],
+            ClaimLabel(label["claim"]) if label["claim"] else None,
+            QuestionLabel(label["question"]) if label["question"] else None,
+            DefectLabel(label["defect"]) if label["defect"] else None,
+        )
+        for label in json.loads(labels_json)
     )
 
 
@@ -717,8 +750,9 @@ class SqliteReviewResolutionRepository:
                     "INSERT INTO review_resolutions (resolution_id, case_id, outcome, "
                     "resolved_at, expires_at, supervisor_identity_id, "
                     "supervisor_snapshot_json, justification, modified_content_json, "
-                    "modified_content_sha256, proposed_outcome, departed_from_plan) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "modified_content_sha256, proposed_outcome, departed_from_plan, "
+                    "rubric_labels_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         resolution.resolution_id,
                         resolution.case_id,
@@ -736,6 +770,7 @@ class SqliteReviewResolutionRepository:
                         _sha256(content) if content is not None else None,
                         resolution.proposed_outcome,
                         resolution.departed_from_plan,
+                        _labels_json(resolution.rubric_labels),
                     ),
                 )
         except sqlite3.IntegrityError as error:
@@ -776,6 +811,7 @@ class SqliteReviewResolutionRepository:
             modified,
             ReviewOutcome(proposed) if proposed is not None else None,
             bool(departed) if departed is not None else None,
+            _read_labels(row["rubric_labels_json"]),
         )
 
     def pending_case_ids(self, created_before: datetime) -> tuple[str, ...]:

@@ -47,8 +47,10 @@ from app.infrastructure.postgres_migrations import require_current_schema
 from app.infrastructure.sqlite_assessment_repository import (
     SUMMARY_QUERY,
     _content_json,
+    _labels_json,
     _policy_fields,
     _read_content,
+    _read_labels,
     _read_policy,
     _sha256,
     read_summaries,
@@ -491,6 +493,10 @@ def _optional_sha256(text: str | None) -> str | None:
     return _sha256(text) if text is not None else None
 
 
+def _optional_json(text: str | None) -> object:
+    return json.loads(text) if text is not None else None
+
+
 def _resolution_content_id(resolution_id: str, part: str) -> str:
     return f"review_resolution:{resolution_id}:{part}"
 
@@ -508,6 +514,7 @@ class PostgresReviewResolutionRepository:
             if resolution.modified_content is not None
             else None
         )
+        labels = _labels_json(resolution.rubric_labels)
         protected = {
             "justification": resolution.justification,
             "modified": content,
@@ -518,8 +525,8 @@ class PostgresReviewResolutionRepository:
                     "INSERT INTO review_resolutions (resolution_id, case_id, outcome, "
                     "resolved_at, expires_at, supervisor_identity_id, "
                     "supervisor_snapshot_json, justification_sha256, "
-                    "modified_content_sha256) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    "modified_content_sha256, rubric_labels_json) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                     (
                         resolution.resolution_id,
                         resolution.case_id,
@@ -534,6 +541,7 @@ class PostgresReviewResolutionRepository:
                         ),
                         _optional_sha256(resolution.justification),
                         _optional_sha256(content),
+                        labels,
                     ),
                 )
                 for part, text in protected.items():
@@ -558,6 +566,7 @@ class PostgresReviewResolutionRepository:
                             resolution.justification
                         ),
                         "modified_content_sha256": _optional_sha256(content),
+                        "rubric_labels": _optional_json(labels),
                     },
                 )
         except errors.UniqueViolation as error:
@@ -570,14 +579,14 @@ class PostgresReviewResolutionRepository:
             row = connection.execute(
                 "SELECT resolution_id, case_id, outcome, resolved_at, expires_at, "
                 "supervisor_identity_id, supervisor_snapshot_json, "
-                "justification_sha256, modified_content_sha256 "
+                "justification_sha256, modified_content_sha256, rubric_labels_json "
                 "FROM review_resolutions WHERE case_id = %s",
                 (case_id,),
             ).fetchone()
             if row is None:
                 return None
             identifier, case, outcome, resolved_at, expires_at = row[:5]
-            identity_id, snapshot, justification_digest, content_digest = row[5:]
+            identity_id, snapshot, justification_digest, content_digest = row[5:9]
             justification, content = (
                 self._open(connection, identifier, part, digest)
                 for part, digest in (
@@ -599,6 +608,7 @@ class PostgresReviewResolutionRepository:
             supervisor,
             justification,
             _read_content(content) if content is not None else None,
+            rubric_labels=_read_labels(row[9]),
         )
 
     def _open(
@@ -841,8 +851,8 @@ _RECORD_QUERIES: dict[str, str] = {
     ),
     "review.resolved": (
         "SELECT resolution_id, case_id, outcome, resolved_at, expires_at, "
-        "supervisor_identity_id, justification_sha256, modified_content_sha256 "
-        "FROM review_resolutions"
+        "supervisor_identity_id, justification_sha256, modified_content_sha256, "
+        "rubric_labels_json FROM review_resolutions"
     ),
     "recommendation.audited": (
         "SELECT assessment_id, metadata_sha256, metadata_json FROM recommender_audit"
@@ -904,6 +914,7 @@ def _record_fields(event_type: str, row: tuple) -> dict[str, object]:
             "supervisor_identity_id": row[5],
             "justification_sha256": row[6],
             "modified_content_sha256": row[7],
+            "rubric_labels": _optional_json(row[8]),
         }
     if event_type == "recommendation.audited":
         assessment_id, digest, metadata = row

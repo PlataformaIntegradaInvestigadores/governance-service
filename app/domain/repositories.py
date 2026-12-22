@@ -64,8 +64,8 @@ class ReviewResolutionRepository(Protocol):
 
     def get(self, case_id: str) -> ReviewResolution | None: ...
 
-    def pending_case_ids(self, created_before: datetime) -> tuple[str, ...]:
-        """Cases without a resolution that were opened before the given time."""
+    def pending_cases(self, opened_until: datetime) -> tuple[tuple[str, datetime], ...]:
+        """ID and opening time of unresolved cases opened up to the given time."""
         ...
 
 

@@ -716,10 +716,8 @@ def test_pending_cases_are_listed_until_resolved(store):
     repository = PostgresReviewResolutionRepository(store.database)
     repository.save(_resolution(first))
 
-    assert repository.pending_case_ids(_NOW + timedelta(seconds=1)) == (
-        second.review_case_id,
-    )
-    assert repository.pending_case_ids(_NOW) == ()
+    assert repository.pending_cases(_NOW) == ((second.review_case_id, _NOW),)
+    assert repository.pending_cases(_NOW - timedelta(seconds=1)) == ()
 
 
 # Deliveries and retrospective samples
@@ -1294,6 +1292,97 @@ def test_cli_purges_expired_content(store, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out) == {"purged": 1}
 
 
+def _aged_case(database, policy, content, age):
+    """A suspended decision whose review case was opened in the past."""
+    opened_at = datetime.now(UTC) - age
+    record = RecordedAssessment(
+        str(uuid4()),
+        opened_at,
+        policy,
+        Assessment(Verdict.SUSPEND, policy.policy_id, policy.version, ("synthetic",)),
+        str(uuid4()),
+    )
+    case = ReviewCase(record.review_case_id, record.assessment_id, opened_at, content)
+    PostgresAssessmentRepository(database).save(record, case)
+    return case
+
+
+def _expiries(store):
+    return [
+        event["data"]
+        for event in store.events()
+        if event["type"] == "review.resolved" and event["data"]["outcome"] == "expired"
+    ]
+
+
+def _expire_reviews(monkeypatch, capsys, url):
+    # As in the scheduled job, no content key is needed to record an expiry.
+    monkeypatch.delenv("GOVERNANCE_CONTENT_KEYS", raising=False)
+    monkeypatch.setenv("GOVERNANCE_REVIEW_WINDOW_MINUTES", "60")
+    assert _run_cli(monkeypatch, url, None, "expire-reviews") == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def test_cli_records_one_expiry_event_per_overdue_case_of_each_kind(
+    store, monkeypatch, capsys
+):
+    overdue = [
+        _aged_case(store.database, policy, content, timedelta(minutes=61))
+        for policy, content in (
+            (_POLICY, _CONTENT),
+            (_RAG_POLICY, _RAG_CONTENT),
+            (_RECOMMENDER, _RECOMMENDATION),
+        )
+    ]
+    pending = _aged_case(store.database, _POLICY, _CONTENT, timedelta(minutes=59))
+    resolved = _aged_case(store.database, _POLICY, _CONTENT, timedelta(minutes=61))
+    resolutions = PostgresReviewResolutionRepository(store.database)
+    resolutions.save(replace(_resolution(_record()), case_id=resolved.case_id))
+
+    assert _expire_reviews(monkeypatch, capsys, store.app_url) == {"expired": 3}
+
+    events = _expiries(store)
+    assert {(event["case_id"], event["expires_at"]) for event in events} == {
+        (case.case_id, (case.created_at + timedelta(hours=1)).isoformat())
+        for case in overdue
+    }
+    assert all(event["supervisor_identity_id"] is None for event in events)
+    assert resolutions.get(pending.case_id) is None
+    assert resolutions.get(resolved.case_id).outcome is ReviewOutcome.MODIFY
+    assert _verify_records(store).valid
+
+    before = store.count("audit_events")
+    assert _expire_reviews(monkeypatch, capsys, store.app_url) == {"expired": 0}
+    assert store.count("audit_events") == before
+
+
+def test_cli_records_the_expiry_of_a_case_whose_content_was_purged(
+    store, monkeypatch, capsys
+):
+    age = timedelta(days=31)
+    purged = _aged_case(store.reopen(retention=timedelta(0)), _POLICY, _CONTENT, age)
+    kept = _aged_case(store.database, _POLICY, _CONTENT, age)
+    assert store.database.purge_expired() == (f"review_case:{purged.case_id}",)
+
+    assert _expire_reviews(monkeypatch, capsys, store.app_url) == {"expired": 2}
+
+    assert {event["case_id"] for event in _expiries(store)} == {
+        purged.case_id,
+        kept.case_id,
+    }
+    assert _verify_records(store).valid
+
+
+def test_cli_expiry_with_the_audit_role_records_nothing(store, monkeypatch, capsys):
+    _aged_case(store.database, _POLICY, _CONTENT, timedelta(minutes=61))
+
+    with pytest.raises(errors.InsufficientPrivilege):
+        _expire_reviews(monkeypatch, capsys, store.audit_url)
+
+    assert store.count("review_resolutions") == 0
+    assert _expiries(store) == []
+
+
 # Recommendations and RAG (migration 0003)
 
 _RECOMMENDER = RecommenderPolicy(
@@ -1302,6 +1391,14 @@ _RECOMMENDER = RecommenderPolicy(
 _MONITOR = ("draft-1", MonitorPolicy(1, 1, 0.8, (-0.1, 0.1), "pool", 0.13, 1, 1))
 _RERANK = {"weight": 0.4, "min_protected_share": 0.3}
 _RANKING = json.dumps({"recommendations": [{"rank": 1, "final_score": 0.9}]})
+_RECOMMENDATION = RetainedRecommendation(_RANKING, (1,), "allow", True)
+_RAG_POLICY = RagPolicy("rag-ask-review", "draft-1")
+_RAG_CONTENT = RetainedRagContent(
+    "Synthetic question?",
+    "Synthetic answer [1].",
+    (RagBlock("1", "Synthetic title", "Synthetic block."),),
+    RagTiming(1, 2, 3, 6),
+)
 _AUDIT = {"status": 200, "team_hmac": ["a" * 64], "rerank": _RERANK, "list_size": 3}
 
 
@@ -1309,8 +1406,9 @@ def _recommendation(verdict=Verdict.SUSPEND):
     record = _record(verdict, _RECOMMENDER)
     case = None
     if verdict is Verdict.SUSPEND:
-        content = RetainedRecommendation(_RANKING, (1,), "allow", True)
-        case = ReviewCase(record.review_case_id, record.assessment_id, _NOW, content)
+        case = ReviewCase(
+            record.review_case_id, record.assessment_id, _NOW, _RECOMMENDATION
+        )
     return record, case
 
 
@@ -1425,15 +1523,8 @@ def test_failed_monitored_build_leaves_no_observation(store):
 
 
 def test_rag_decision_and_retained_answer_survive_reopening(store):
-    policy = RagPolicy("rag-ask-review", "draft-1")
-    record = _record(policy=policy)
-    content = RetainedRagContent(
-        "Synthetic question?",
-        "Synthetic answer [1].",
-        (RagBlock("1", "Synthetic title", "Synthetic block."),),
-        RagTiming(1, 2, 3, 6),
-    )
-    case = ReviewCase(record.review_case_id, record.assessment_id, _NOW, content)
+    record = _record(policy=_RAG_POLICY)
+    case = ReviewCase(record.review_case_id, record.assessment_id, _NOW, _RAG_CONTENT)
     PostgresAssessmentRepository(store.database).save(record, case)
 
     assert (

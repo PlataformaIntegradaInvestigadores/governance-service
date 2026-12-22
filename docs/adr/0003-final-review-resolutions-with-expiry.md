@@ -76,3 +76,26 @@ An absent or blank required justification returns 422
 `JUSTIFICATION_REQUIRED`. This records the reason behind a rejection while
 preserving the original rules for routine approval and automatic expiry.
 Historical decisions remain readable and retain their original justification.
+
+## Amendment: scheduled expiry (2026-12-22)
+
+The staging audit of 2026-12-22 found 25 overdue cases without a
+`review.resolved` event. Their output stayed blocked, but nothing called
+`expire_overdue()`, so the audit log did not show the outcome. The deployment
+now has a daily job (`run_scheduled_jobs.sh` in `centinela-ops`), so the reason
+for rejecting a background job no longer holds.
+
+- `python -m app.cli expire-reviews` runs the sweep with the runtime role and
+  `GOVERNANCE_REVIEW_WINDOW_MINUTES`. The job runs it before `purge-expired` and
+  `checkpoint-audit`, so the checkpoint covers the new events.
+- The sweep reads only case IDs and opening times. It previously opened the
+  protected content of each case, so one purged case stopped the whole sweep.
+- A case opened exactly one window ago is swept, as `GET` already reported it
+  as expired.
+- Each expiry is its own transaction. A failed sweep keeps the expiries already
+  recorded and the next run records the rest.
+
+Lazy expiry still protects the output between runs. The event's `expires_at` is
+the deadline and `resolved_at` is when the expiry was recorded, which can be a
+day later. Recording the event when a case is viewed was rejected because a read
+would then write to the audit log.

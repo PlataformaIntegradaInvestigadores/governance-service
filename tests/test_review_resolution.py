@@ -361,6 +361,50 @@ def test_sweep_expires_only_overdue_pending_cases(reviews, database):
     assert repository.get(new_pending) is None
 
 
+def test_sweep_and_view_agree_at_the_exact_deadline(reviews, database, clock):
+    case_id = saved_case_aged(database, timedelta(0))
+    created_at = SqliteReviewCaseRepository(database).get(case_id).created_at
+
+    clock.fixed = created_at + WINDOW - timedelta(microseconds=1)
+    assert not reviews.view(case_id).expired
+    assert reviews.expire_overdue() == 0
+
+    clock.fixed = created_at + WINDOW
+    assert reviews.view(case_id).expired
+    assert reviews.expire_overdue() == 1
+
+
+def test_sweep_interrupted_by_a_storage_failure_resumes(database, clock):
+    first = saved_case_aged(database, WINDOW + timedelta(minutes=2))
+    second = saved_case_aged(database, WINDOW + timedelta(minutes=1))
+    stored = SqliteReviewResolutionRepository(database)
+
+    class FailsOnSecond:
+        pending_cases = stored.pending_cases
+
+        def save(self, resolution):
+            if resolution.case_id == second:
+                raise sqlite3.OperationalError("synthetic failure")
+            stored.save(resolution)
+
+    def sweep(resolutions):
+        return ReviewCases(
+            SqliteAssessmentRepository(database),
+            SqliteReviewCaseRepository(database),
+            resolutions,
+            WINDOW,
+            clock,
+        ).expire_overdue()
+
+    with pytest.raises(sqlite3.OperationalError, match="synthetic failure"):
+        sweep(FailsOnSecond())
+    assert stored.get(first).outcome is ReviewOutcome.EXPIRED
+    assert stored.get(second) is None
+
+    assert sweep(SqliteReviewResolutionRepository(database)) == 1
+    assert stored.get(second).outcome is ReviewOutcome.EXPIRED
+
+
 def test_repository_rejects_a_second_resolution(assess, database):
     case_id = assess(payload()).review_case_id
     repository = SqliteReviewResolutionRepository(database)
@@ -405,8 +449,8 @@ class RacingResolutions:
             raise ReviewCaseAlreadyResolvedError("raced")
         self.inner.save(resolution)
 
-    def pending_case_ids(self, created_before):
-        return self.inner.pending_case_ids(created_before)
+    def pending_cases(self, opened_until):
+        return self.inner.pending_cases(opened_until)
 
 
 def racing_reviews(database, clock, competing):

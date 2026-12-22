@@ -10,7 +10,7 @@ from app.domain.qa import (
     QaPolicy,
     Verdict,
 )
-from app.domain.review import RetainedQaContent, RetainedQaPair
+from app.domain.review import RetainedQaContent, RetainedQaPair, SubmittedDocument
 
 NonEmptyText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
@@ -70,14 +70,56 @@ def assess_qa_response(payload: object, policy: QaPolicy) -> Assessment:
     return assess_generation(observation, policy)
 
 
-def retain_qa_content(payload: object) -> RetainedQaContent:
-    """Keep only the pairs and source identifiers a reviewer needs."""
+# search-service reads these aliases in this order (`normalize_docs_for_qa`).
+_ID_FIELDS = ("scopus_id", "article_id", "doc_id", "id")
+_TEXT_FIELDS = ("abstract", "text", "content")
+
+
+def _text(value: object) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _first(document: dict, fields: tuple[str, ...]) -> object:
+    return next((document[name] for name in fields if document.get(name)), None)
+
+
+def _submitted_documents(
+    request: dict, article_ids: tuple[str, ...]
+) -> tuple[SubmittedDocument, ...]:
+    """The request's text for each reported source; malformed entries are skipped."""
+    documents = request.get("documents")
+    if documents is None:
+        documents = request.get("data")
+    found: dict[str, SubmittedDocument] = {}
+    for document in documents if isinstance(documents, list) else ():
+        if not isinstance(document, dict):
+            continue
+        article_id = str(_first(document, _ID_FIELDS) or "").strip()
+        text = _text(_first(document, _TEXT_FIELDS))
+        if article_id in article_ids and text:
+            found.setdefault(
+                article_id,
+                SubmittedDocument(article_id, _text(document.get("title")), text),
+            )
+    return tuple(found.values())
+
+
+def retain_qa_content(payload: object, request: object = None) -> RetainedQaContent:
+    """Keep only what a reviewer needs: output, sources and the request behind them.
+
+    The request never changes the verdict: unusable context is left out instead of
+    failing the assessment.
+    """
     response = _QaResponse.model_validate(payload)
+    article_ids = tuple(
+        str(source.article_id).strip()
+        for source in response.source_docs
+        if source.article_id is not None and str(source.article_id).strip()
+    )
+    submitted = request if isinstance(request, dict) else {}
     return RetainedQaContent(
         tuple(RetainedQaPair(pair.question, pair.answer) for pair in response.qa_pairs),
-        tuple(
-            str(source.article_id).strip()
-            for source in response.source_docs
-            if source.article_id is not None and str(source.article_id).strip()
-        ),
+        article_ids,
+        _text(submitted.get("query")) or None,
+        _submitted_documents(submitted, article_ids),
     )

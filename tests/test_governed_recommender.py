@@ -667,6 +667,9 @@ def test_legacy_resolution_stays_readable_after_schema_upgrade(system):
     case_url = f"{REVIEW}/{held['review_id']}"
     with closing(sqlite3.connect(db)) as connection, connection:
         connection.execute(
+            "ALTER TABLE review_resolutions DROP COLUMN rubric_labels_json"
+        )
+        connection.execute(
             "ALTER TABLE review_resolutions DROP COLUMN departed_from_plan"
         )
         connection.execute(
@@ -694,3 +697,4 @@ def test_legacy_resolution_stays_readable_after_schema_upgrade(system):
         assert resolution["outcome"] == "reject"
         assert "proposed_outcome" not in resolution
         assert "departed_from_plan" not in resolution
+        assert "rubric_labels" not in resolution

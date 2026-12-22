@@ -31,6 +31,7 @@ from app.domain.review import (
     RetainedRecommendation,
     ReviewCase,
 )
+from app.domain.rubric import RubricLabel, rubric_labels_for
 from app.domain.supervision import Supervisor
 
 
@@ -158,6 +159,7 @@ class ReviewCases:
         retained_ranks: tuple[int, ...] | None = None,
         *,
         modified_rag_answer: str | None = None,
+        rubric_labels: tuple[RubricLabel, ...] = (),
     ) -> ResolutionResult:
         if outcome is ReviewOutcome.EXPIRED:
             raise ValueError("Expiry is recorded by the service, not a supervisor")
@@ -191,6 +193,7 @@ class ReviewCases:
             content,
             proposed_outcome,
             departed_from_plan,
+            rubric_labels_for(case.content, rubric_labels),
         )
         existing = self._resolutions.get(case_id)
         if existing is not None:

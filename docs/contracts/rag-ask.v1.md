@@ -109,6 +109,11 @@ with unresolved citations is a documented human override. The regenerated
 report still lists only resolved positions. The case keeps the original
 protected answer and the resolution records the correction separately.
 
+The request also accepts optional `rubric_labels`, as in
+[`search-generate-qa.v1`](search-generate-qa.v1.md). In RAG, `position` counts
+the nonblank paragraphs of the retained answer, separated by blank lines, and
+`question` must be absent or null.
+
 General decision records store the decision and case IDs, UTC timestamp,
 policy identity and checksum, verdict and reason codes. The query, answer,
 fragment text and any correction belong to protected content. Saving a

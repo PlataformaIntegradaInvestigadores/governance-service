@@ -12,7 +12,8 @@ arquitectura están en inglés, en [`docs/contracts/`](docs/contracts/) y
 
 ## Estado
 
-El servicio es un prototipo local. Funciona hoy:
+El servicio es un prototipo desplegado en staging, detrás de `gateway-service`.
+Funciona hoy:
 
 - Q&A gobernada: proxy de `search-service/generate-qa` con evaluación,
   retención y entrega diferida.
@@ -22,8 +23,7 @@ El servicio es un prototipo local. Funciona hoy:
 - Autenticación de administradores mediante `X-Admin-Token`.
 - Muestreo retrospectivo reproducible de entregas de Q&A.
 
-Pendiente: integración con gateway y frontend y políticas institucionales
-aprobadas. El almacén PostgreSQL con cadena de hashes cubre Q&A, revisión,
+Pendiente: políticas institucionales aprobadas. El almacén PostgreSQL con cadena de hashes cubre Q&A, revisión,
 recomendaciones, RAG y explicaciones. Las políticas incluidas (`policies/*.yaml` y su gemelo JSON) son borradores experimentales, no
 umbrales institucionales.
 
@@ -140,6 +140,35 @@ conteos, métricas y transiciones en SQLite y usa la revisión asíncrona existe
 
 ## Flujo de gobernanza
 
+```mermaid
+sequenceDiagram
+    actor S as Solicitante
+    participant P as PEP
+    participant D as PDP
+    participant U as Servicio gobernado
+    participant A as Almacén
+    participant H as Revisión (HITL)
+    actor R as Administrador
+    S->>P: Petición
+    P->>U: Petición reenviada
+    U-->>P: Salida
+    P->>D: Salida y política
+    D-->>P: Veredicto
+    P->>A: Decisión, evento y, si se retiene, caso (una transacción)
+    alt Permitir
+        P-->>S: 200 con la salida
+    else Denegar, o fallo al evaluar o guardar
+        P-->>S: 403
+    else Retener
+        P-->>S: 202 con review_id y review_token
+        R->>H: Abre y resuelve el caso
+        H->>A: Resolución y evento
+        S->>P: Consulta con review_token
+        P->>A: Lee el caso y su resolución
+        P-->>S: 200, 202 o 403
+    end
+```
+
 1. El solicitante llama a una ruta gobernada. El servicio reenvía la petición
    al servicio de origen.
 2. El evaluador aplica la política versionada: Q&A devuelve `allow`, `suspend`
@@ -219,6 +248,10 @@ Reglas de resolución (`approve`, `modify` o `reject`):
   `RAG_CITATIONS_MISSING`. En RAG, `modify` lleva `answer_text` y sus citas
   deben resolverse contra los bloques originales (si no, 422
   `INVALID_RAG_CORRECTION`).
+- En Q&A y RAG se admiten `rubric_labels`: códigos de la rúbrica por par o
+  párrafo. Son opcionales, no sugieren un resultado ni reemplazan la
+  justificación. Si no corresponden al caso, 422 `INVALID_RUBRIC_LABELS`. Ver
+  [ADR 0014](docs/adr/0014-review-context-and-rubric-labels.md).
 - Un caso tiene una sola resolución final. Otro resultado u otro supervisor
   recibe 409 `CASE_ALREADY_RESOLVED`.
 - El caso vence tras `REVIEW_WINDOW_MINUTES`. Una resolución tardía registra el
@@ -250,8 +283,10 @@ retención ya borró el contenido del caso, la explicación sale sin evidencia.
 
 ## Datos y auditoría local
 
-- El caso de revisión guarda solo pares pregunta-respuesta e identificadores de
-  fuente. Descarta la salida cruda y los demás campos del origen.
+- El caso de revisión de Q&A guarda los pares pregunta-respuesta, los
+  identificadores de fuente, la consulta y el texto enviado de esas fuentes.
+  Ese texto viene del solicitante y no se contrasta con el corpus. Descarta la
+  salida cruda y los demás campos del origen y de la petición.
 - En RAG, el caso guarda la consulta, la respuesta, los bloques con su texto y
   los tiempos. La instantánea de la política RAG lleva el discriminador
   `kind: rag`; las de Q&A y recomendaciones conservan sus bytes.
@@ -276,7 +311,8 @@ PostgreSQL 16 o superior. Configurar ambos falla. Q&A, revisión,
 recomendaciones, RAG y explicaciones mantienen los mismos puertos y el mismo
 comportamiento HTTP; un fallo de almacenamiento deniega la salida. La migración
 `0003` añade la evidencia del recomendador y las observaciones del monitor de
-equidad, ambas de solo anexado y encadenadas en `audit_events`. Ver
+equidad, ambas de solo anexado y encadenadas en `audit_events`. La `0004` añade
+las etiquetas de la rúbrica a las resoluciones. Ver
 [ADR 0012](docs/adr/0012-recommender-and-rag-on-postgresql.md).
 
 1. Crea los roles con `centinela-ops/production/governance/`. El rol de
@@ -379,6 +415,38 @@ función no libera contenido ni crea auditoría.
 
 ## Arquitectura
 
+```mermaid
+flowchart TB
+    Front["centinela-front"] --> GW["gateway-service"]
+    GW -->|"solicitante: rutas gobernadas"| PEP
+    GW -->|"administrador: X-Admin-Token"| HITL
+    GW -->|"administrador: X-Admin-Token"| XAI
+
+    subgraph Governance["governance-service"]
+        PEP["Punto de aplicación (PEP)"]
+        HITL["Revisión humana (HITL)"]
+        XAI["Explicabilidad"]
+        PEP -->|"pide la versión"| POL["Almacén de políticas"]
+        PEP -->|"evalúa la salida"| PDP["Punto de decisión (PDP)"]
+        PEP -->|"solo recomendaciones"| MON["Monitor de equidad"]
+        PEP -->|"abre y consulta casos"| HITL
+        PEP --> AUD["Registro de auditoría"]
+        MON --> AUD
+        HITL --> AUD
+    end
+
+    PEP -->|"reenvía la petición"| UP["Servicios gobernados:<br/>search-service, rag-service,<br/>ethical-recommender-service"]
+    AUD --> DB[("PostgreSQL")]
+    XAI --> DB
+    CLI["Tarea programada:<br/>checkpoint-audit"] --> DB
+    CLI --> CP["Punto de control externo"]
+```
+
+Cada flecha va de quien llama a quien responde. El token de administrador se
+valida en `search-service`. En local, SQLite puede ocupar el lugar de
+PostgreSQL. Las rutas no gobernadas van del gateway a cada servicio y no
+aparecen.
+
 Capas con la regla de dependencia hacia adentro:
 
 - `app/domain`: modelos inmutables y protocolos de repositorio, sin frameworks.
@@ -390,9 +458,9 @@ Capas con la regla de dependencia hacia adentro:
 - `app/main.py`: raíz de composición.
 
 `tests/test_architecture.py` verifica la regla de dependencia. OpenAPI declara
-como servidor `GOVERNANCE_PUBLIC_BASE_PATH`. El gateway publicaría el servicio
-en `/api/governance` y reescribiría a `/api/v1`; esa integración requiere un PR
-aparte en el gateway.
+como servidor `GOVERNANCE_PUBLIC_BASE_PATH`. El gateway publica el servicio en
+`/api/governance` y reescribe a `/api/v1`; además dirige aquí las rutas públicas
+de Q&A, recomendaciones y RAG (ver el README de `gateway-service`).
 
 ## Calidad
 

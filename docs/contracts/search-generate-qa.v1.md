@@ -29,8 +29,8 @@ frontend integration remain pending.
 
 Malformed types or unknown states are denied. Other upstream fields are ignored
 by this structural assessor. The generated text is not copied into the decision.
-For suspended responses only, the pairs and present source identifiers are
-retained in a protected review case (see below). A 200 transport response can contain an upstream error and
+For suspended responses only, the pairs, the present source identifiers and
+the request context are retained in a protected review case (see below). A 200 transport response can contain an upstream error and
 must not be treated as an allow decision.
 
 ## Experimental policy
@@ -61,6 +61,35 @@ Poll `GET /api/v1/governed/qa/reviews/{review_id}` with the returned
 review only. Rejection, expiry and invalid credentials yield 403. The PEP
 excludes raw output and sends `Cache-Control: no-store` with these responses.
 
+## Supervisor case view
+
+`GET /api/v1/review-cases/{case_id}` extends the common case metadata with:
+
+| Field | Content |
+|---|---|
+| `qa_pairs`, `source_article_ids` | The retained output |
+| `query` | The requester's query, or null if the request had none or the case predates ADR 0014 |
+| `submitted_documents` | List of `article_id`, `title` and `text` for the reported sources whose text the request carried |
+
+`submitted_documents` is text from the requester. It is not checked against the
+corpus and does not prove that a source exists. The generator can receive a
+compressed version of it. The requester endpoints never return these fields.
+
+`POST /api/v1/review-cases/{case_id}/resolution` accepts optional
+`rubric_labels`, a nonempty list of objects:
+
+| Field | Values |
+|---|---|
+| `position` | Retained pair, counted from 1; unique in the list |
+| `claim` | `R`, `P`, `N`, `I` or null |
+| `question` | `Q1`, `Q2`, `Q3` or null |
+| `defect` | `G1`, `G2`, `G3`, `G4` or null |
+
+Each label needs at least one code. Labels that do not fit the case return 422
+`INVALID_RUBRIC_LABELS`. They do not change which outcomes need a
+justification. The resolution returns them when present. See
+[ADR 0014](../adr/0014-review-context-and-rubric-labels.md).
+
 ## Local storage boundary
 
 The offline workflow returns only after persisting the decision and exact policy
@@ -71,8 +100,10 @@ and their decisions; it does not overwrite prior rows.
 Persisted metadata includes a UUID, UTC timestamp, policy snapshot/checksum,
 verdict, reason codes and, for suspensions, the review case ID. A suspended
 response also stores a review case with its `qa_pairs` text (whitespace-trimmed)
-and nonblank `source_docs[].article_id` values, in the same transaction. The
-original request, raw output and other fields are not stored. Failed writes
+and nonblank `source_docs[].article_id` values, in the same transaction. It also
+stores the request's `query` and, for each reported source, the title and text
+sent in `documents` (or `data`). Other request fields, unreported documents, the
+raw output and other response fields are not stored. Failed writes
 propagate without a successful saved result and leave no partial rows.
 
 SQLite triggers and a policy checksum are limited local safeguards. A database

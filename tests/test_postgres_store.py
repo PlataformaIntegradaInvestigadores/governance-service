@@ -53,7 +53,9 @@ from app.domain.review import (
     RetainedRecommendation,
     ReviewCase,
     ReviewCaseIntegrityError,
+    SubmittedDocument,
 )
+from app.domain.rubric import ClaimLabel, DefectLabel, QuestionLabel, RubricLabel
 from app.domain.supervision import Supervisor
 from app.infrastructure import postgres_store
 from app.infrastructure.content_cipher import (
@@ -259,6 +261,7 @@ def test_migrations_apply_once_and_are_recorded(empty_store):
         "0001_audit_store",
         "0002_protected_content",
         "0003_recommender_audit",
+        "0004_rubric_labels",
     )
     assert apply_migrations(empty_store.migrator_url) == ()
     with psycopg.connect(empty_store.app_url) as connection:
@@ -570,6 +573,94 @@ def test_resolution_survives_reopening_and_is_audited(store):
     assert event["data"]["supervisor_identity_id"] == "sup-1"
     assert event["data"]["justification_sha256"]
     assert "Synthetic reason" not in json.dumps(event)
+
+
+_LABELS = (
+    RubricLabel(1, ClaimLabel.UNSUPPORTED, QuestionLabel.RELEVANT),
+    RubricLabel(2, defect=DefectLabel.FABRICATION),
+)
+
+
+def test_rubric_labels_survive_reopening_and_are_audited(store):
+    record = _save_suspended(store.database)
+    resolution = replace(_resolution(record), rubric_labels=_LABELS)
+    PostgresReviewResolutionRepository(store.database).save(resolution)
+
+    loaded = PostgresReviewResolutionRepository(store.reopen()).get(
+        record.review_case_id
+    )
+
+    assert loaded == resolution
+    assert store.events()[-1]["data"]["rubric_labels"] == [
+        {"position": 1, "claim": "N", "question": "Q1", "defect": None},
+        {"position": 2, "claim": None, "question": None, "defect": "G1"},
+    ]
+    assert _verify_records(store).valid
+
+
+def test_database_rejects_an_expiry_with_labels(store):
+    record = _save_suspended(store.database)
+    PostgresReviewResolutionRepository(store.database).save(
+        _resolution(record, ReviewOutcome.EXPIRED)
+    )
+    store.admin_execute("ALTER TABLE review_resolutions DISABLE TRIGGER USER")
+    with pytest.raises(errors.CheckViolation):
+        store.admin_execute("UPDATE review_resolutions SET rubric_labels_json = '[]'")
+
+
+def test_resolution_audited_before_labels_still_verifies(server, tmp_path):
+    """Upgrade path: rows and events written with migrations 0001 to 0003."""
+    earlier = Store(server, server.create_schema())
+    previous = tmp_path / "previous"
+    previous.mkdir()
+    for path in sorted(MIGRATIONS.glob("*.sql"))[:3]:
+        shutil.copy(path, previous)
+    earlier.migrate(previous)
+    record = _save_suspended(earlier.database)
+    resolved_at = _NOW.isoformat()
+    with earlier.database.audited() as trail:
+        trail.connection.execute(
+            "INSERT INTO review_resolutions (resolution_id, case_id, outcome, "
+            "resolved_at, expires_at) VALUES ('old', %s, 'expired', %s, %s)",
+            (record.review_case_id, _NOW, _NOW),
+        )
+        trail.append(
+            "review.resolved",
+            {
+                "resolution_id": "old",
+                "case_id": record.review_case_id,
+                "outcome": "expired",
+                "resolved_at": resolved_at,
+                "expires_at": resolved_at,
+                "supervisor_identity_id": None,
+                "justification_sha256": None,
+                "modified_content_sha256": None,
+            },
+        )
+
+    assert earlier.migrate() == ("0004_rubric_labels",)
+
+    assert _verify_records(earlier).valid
+    loaded = PostgresReviewResolutionRepository(earlier.reopen()).get(
+        record.review_case_id
+    )
+    assert loaded.rubric_labels == ()
+
+
+def test_request_context_is_sealed_and_absent_from_events(store):
+    record = _record()
+    content = replace(
+        _CONTENT,
+        query="Synthetic query",
+        submitted_documents=(SubmittedDocument("7", "Synthetic title", "Text"),),
+    )
+    case = replace(_case(record), content=content)
+    PostgresAssessmentRepository(store.database).save(record, case)
+
+    loaded = PostgresReviewCaseRepository(store.reopen()).get(case.case_id)
+
+    assert loaded == case
+    assert "Synthetic query" not in _all_text(store)
 
 
 def test_expired_resolution_has_no_supervisor(store):
@@ -924,6 +1015,7 @@ def test_cli_migrates_verifies_and_checkpoints(
             "0001_audit_store",
             "0002_protected_content",
             "0003_recommender_audit",
+            "0004_rubric_labels",
         ]
     }
     _save_suspended(empty_store.database)
@@ -1548,6 +1640,11 @@ def test_records_of_every_type_match_their_events(store):
             "review_resolutions",
             "DELETE FROM review_resolutions",
             "audit event without record",
+        ),
+        (
+            "review_resolutions",
+            "UPDATE review_resolutions SET rubric_labels_json = '[]'",
+            "record differs from its audit event",
         ),
         (
             "recommender_monitor_observations",

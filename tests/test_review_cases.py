@@ -15,12 +15,15 @@ from app.domain.review import (
     RetainedQaPair,
     ReviewCase,
     ReviewCaseIntegrityError,
+    SubmittedDocument,
 )
 from app.infrastructure.json_policy_repository import JsonPolicyRepository
 from app.infrastructure.qa_response import assess_qa_response, retain_qa_content
 from app.infrastructure.sqlite_assessment_repository import (
     SqliteAssessmentRepository,
     SqliteReviewCaseRepository,
+    _content_json,
+    _read_content,
 )
 from app.main import create_qa_assessor
 
@@ -175,7 +178,7 @@ def test_case_write_failure_leaves_no_partial_records(policy_path, database_path
 
 
 def test_content_extraction_failure_saves_nothing(policy_path, database_path):
-    def failing_retain(payload):
+    def failing_retain(payload, request):
         raise ValueError("Simulated extraction failure")
 
     assessor = RecordQaAssessment(
@@ -333,6 +336,65 @@ def test_retention_keeps_only_pairs_and_present_source_identifiers():
     assert len(content.qa_pairs) == 3
     assert content.source_article_ids == ("42",)
     assert repr(content) == "RetainedQaContent(pairs=3, sources=1)"
+
+
+def _retained(request, article_ids=("42",)):
+    response = synthetic_response()
+    response["source_docs"] = [{"article_id": item} for item in article_ids]
+    return retain_qa_content(response, request)
+
+
+def test_retention_keeps_the_query_and_the_text_of_reported_sources():
+    content = _retained(
+        {
+            "query": " Synthetic query ",
+            "documents": [
+                {"scopus_id": 42, "title": " Title ", "abstract": " Text "},
+                {"article_id": "42", "abstract": "A repeated source"},
+                {"article_id": "other", "abstract": "Not reported as a source"},
+            ],
+        }
+    )
+
+    assert content.query == "Synthetic query"
+    assert content.submitted_documents == (SubmittedDocument("42", "Title", "Text"),)
+    assert "Synthetic" not in repr(content)
+
+
+def test_retention_reads_the_legacy_document_fields():
+    content = _retained({"data": [{"id": "42", "abstract": "", "content": "Text"}]})
+
+    assert content.query is None
+    assert content.submitted_documents == (SubmittedDocument("42", "", "Text"),)
+
+
+@pytest.mark.parametrize(
+    "request_body",
+    [
+        None,
+        "invalid",
+        {"query": 7, "documents": "invalid"},
+        {"query": " ", "documents": [None, {}, {"id": "42"}]},
+        {"documents": [{"id": "42", "abstract": 7}, {"id": "42", "text": " "}]},
+    ],
+)
+def test_unusable_request_context_is_left_out(request_body):
+    content = _retained(request_body)
+
+    assert content.query is None
+    assert content.submitted_documents == ()
+    assert len(content.qa_pairs) == 3
+
+
+def test_content_without_request_context_keeps_its_stored_bytes():
+    content = RetainedQaContent((RetainedQaPair("Q", "A"),), ("1",))
+
+    stored = _content_json(content)
+
+    assert stored == (
+        '{"qa_pairs":[{"answer":"A","question":"Q"}],"source_article_ids":["1"]}'
+    )
+    assert _read_content(stored) == content
 
 
 def test_retention_rejects_an_invalid_payload():

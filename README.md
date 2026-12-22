@@ -248,6 +248,10 @@ Reglas de resolución (`approve`, `modify` o `reject`):
   `RAG_CITATIONS_MISSING`. En RAG, `modify` lleva `answer_text` y sus citas
   deben resolverse contra los bloques originales (si no, 422
   `INVALID_RAG_CORRECTION`).
+- En Q&A y RAG se admiten `rubric_labels`: códigos de la rúbrica por par o
+  párrafo. Son opcionales, no sugieren un resultado ni reemplazan la
+  justificación. Si no corresponden al caso, 422 `INVALID_RUBRIC_LABELS`. Ver
+  [ADR 0014](docs/adr/0014-review-context-and-rubric-labels.md).
 - Un caso tiene una sola resolución final. Otro resultado u otro supervisor
   recibe 409 `CASE_ALREADY_RESOLVED`.
 - El caso vence tras `REVIEW_WINDOW_MINUTES`. Una resolución tardía registra el
@@ -276,8 +280,10 @@ retención ya borró el contenido del caso, la explicación sale sin evidencia.
 
 ## Datos y auditoría local
 
-- El caso de revisión guarda solo pares pregunta-respuesta e identificadores de
-  fuente. Descarta la salida cruda y los demás campos del origen.
+- El caso de revisión de Q&A guarda los pares pregunta-respuesta, los
+  identificadores de fuente, la consulta y el texto enviado de esas fuentes.
+  Ese texto viene del solicitante y no se contrasta con el corpus. Descarta la
+  salida cruda y los demás campos del origen y de la petición.
 - En RAG, el caso guarda la consulta, la respuesta, los bloques con su texto y
   los tiempos. La instantánea de la política RAG lleva el discriminador
   `kind: rag`; las de Q&A y recomendaciones conservan sus bytes.
@@ -302,7 +308,8 @@ PostgreSQL 16 o superior. Configurar ambos falla. Q&A, revisión,
 recomendaciones, RAG y explicaciones mantienen los mismos puertos y el mismo
 comportamiento HTTP; un fallo de almacenamiento deniega la salida. La migración
 `0003` añade la evidencia del recomendador y las observaciones del monitor de
-equidad, ambas de solo anexado y encadenadas en `audit_events`. Ver
+equidad, ambas de solo anexado y encadenadas en `audit_events`. La `0004` añade
+las etiquetas de la rúbrica a las resoluciones. Ver
 [ADR 0012](docs/adr/0012-recommender-and-rag-on-postgresql.md).
 
 1. Crea los roles con `centinela-ops/production/governance/`. El rol de

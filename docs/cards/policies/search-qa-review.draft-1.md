@@ -51,15 +51,15 @@ afterwards under [`qa-retrospective-sampling.v1`](qa-retrospective-sampling.v1.m
 ## Fairness and explanation
 
 Fairness rules do not apply: the case generates text and selects no people.
-The supervisor sees the reason codes and the retained pairs with their source
-identifiers. The decision explanation contract exposes the policy parameters
+The supervisor sees the reason codes, the query and the retained pairs with
+their source identifiers and the source text sent in the request. The decision explanation contract exposes the policy parameters
 and the pair count.
 
 ## Records
 
 Each decision stores its ID, time, policy identity and snapshot checksum,
-verdict and reason codes. Generated text and source identifiers exist only in
-the protected review case.
+verdict and reason codes. Generated text, source identifiers and the request
+context exist only in the protected review case.
 
 ## Evaluation
 

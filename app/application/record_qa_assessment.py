@@ -14,14 +14,15 @@ class RecordQaAssessment:
         policies: PolicyRepository,
         assessments: AssessmentRepository,
         assessor: Callable[[object, QaPolicy], Assessment],
-        retain: Callable[[object], RetainedQaContent],
+        retain: Callable[[object, object], RetainedQaContent],
     ) -> None:
         self._policies = policies
         self._assessments = assessments
         self._assessor = assessor
         self._retain = retain
 
-    def execute(self, payload: object) -> RecordedAssessment:
+    def execute(self, payload: object, request: object = None) -> RecordedAssessment:
+        """Decide on the payload alone; the request is only context for a reviewer."""
         policy = self._policies.load()
         assessment = self._assessor(payload, policy)
         record = RecordedAssessment(str(uuid4()), datetime.now(UTC), policy, assessment)
@@ -31,7 +32,7 @@ class RecordQaAssessment:
                 str(uuid4()),
                 record.assessment_id,
                 record.created_at,
-                self._retain(payload),
+                self._retain(payload, request),
             )
             record = replace(record, review_case_id=case.case_id)
         self._assessments.save(record, case)

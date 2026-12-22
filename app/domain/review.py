@@ -22,11 +22,26 @@ class RetainedQaPair:
 
 
 @dataclass(frozen=True, repr=False)
+class SubmittedDocument:
+    """Source text as the requester sent it; nothing checks it against the corpus."""
+
+    article_id: str
+    title: str
+    text: str
+
+
+@dataclass(frozen=True, repr=False)
 class RetainedQaContent:
-    """Generated output withheld from users until a reviewer decides on it."""
+    """Generated output withheld from users until a reviewer decides on it.
+
+    The query and the submitted documents are review context. They are never
+    delivered and are absent from cases opened before ADR 0014.
+    """
 
     qa_pairs: tuple[RetainedQaPair, ...]
     source_article_ids: tuple[str, ...]
+    query: str | None = None
+    submitted_documents: tuple[SubmittedDocument, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.qa_pairs:

@@ -7,6 +7,7 @@ from app.domain.review import (
     RecommendationSelection,
     RetainedQaContent,
 )
+from app.domain.rubric import RubricLabel
 from app.domain.supervision import Supervisor
 
 
@@ -89,12 +90,15 @@ class ReviewResolution:
     ) = None
     proposed_outcome: ReviewOutcome | None = None
     departed_from_plan: bool | None = None
+    rubric_labels: tuple[RubricLabel, ...] = ()
 
     def __post_init__(self) -> None:
         if self.resolved_at.utcoffset() is None or self.expires_at.utcoffset() is None:
             raise ValueError("Resolution times must be timezone-aware")
         if (self.outcome is ReviewOutcome.EXPIRED) != (self.supervisor is None):
             raise ValueError("Only an expiry is recorded without a supervisor")
+        if self.outcome is ReviewOutcome.EXPIRED and self.rubric_labels:
+            raise ValueError("An expiry carries no rubric labels")
         if (self.outcome is ReviewOutcome.MODIFY) != (
             self.modified_content is not None
         ):
@@ -112,6 +116,7 @@ class ReviewResolution:
             and _identity_of(self.supervisor) == _identity_of(other.supervisor)
             and self.justification == other.justification
             and self.modified_content == other.modified_content
+            and self.rubric_labels == other.rubric_labels
         )
 
 

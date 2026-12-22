@@ -15,6 +15,7 @@ from app.domain.resolution import (
     ReviewCaseNotFoundError,
 )
 from app.domain.review import ReviewCaseIntegrityError
+from app.domain.rubric import InvalidRubricLabelsError
 from app.domain.supervision import (
     AdminTokenRejectedError,
     AdminVerifierUnavailableError,
@@ -44,6 +45,7 @@ _ERRORS: dict[type[Exception], tuple[int, str]] = {
     JustificationRequiredError: (422, "JUSTIFICATION_REQUIRED"),
     InvalidRecommendationResolutionError: (422, "INVALID_RECOMMENDATION_RESOLUTION"),
     InvalidRagCorrectionError: (422, "INVALID_RAG_CORRECTION"),
+    InvalidRubricLabelsError: (422, "INVALID_RUBRIC_LABELS"),
     InvalidReviewModificationError: (422, "INVALID_REQUEST"),
     RequestValidationError: (422, "INVALID_REQUEST"),
     InvalidCursorError: (422, "INVALID_REQUEST"),

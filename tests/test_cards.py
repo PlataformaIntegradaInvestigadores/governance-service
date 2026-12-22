@@ -8,6 +8,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 POLICIES = ROOT / "policies"
 POLICY_CARDS = ROOT / "docs" / "cards" / "policies"
+MODEL_CARDS = ROOT / "docs" / "cards" / "models"
+SYSTEM_CARD = ROOT / "docs" / "cards" / "system" / "governance-service.md"
 FIELD = re.compile(r"^\| (?P<name>[^|]+?) \| `(?P<value>[^`]+)`", re.MULTILINE)
 LINK = re.compile(r"\]\((?P<target>[^)#]+\.md)\)")
 
@@ -49,6 +51,17 @@ def test_every_policy_card_names_its_file_and_links_existing_cards(card: Path) -
     assert re.fullmatch(r"[0-9a-f]{64}", fields["Content SHA-256"])
     assert any(target.startswith("../models/") for target in targets)
     assert all((card.parent / target).resolve().is_file() for target in targets)
+
+
+def test_system_card_links_every_policy_and_model_card() -> None:
+    text = SYSTEM_CARD.read_text(encoding="utf-8")
+    linked = {
+        (SYSTEM_CARD.parent / match["target"]).resolve()
+        for match in LINK.finditer(text)
+    }
+
+    assert all(target.is_file() for target in linked)
+    assert {*CARDS, *MODEL_CARDS.glob("*.md")} <= linked
 
 
 def test_card_hash_detects_a_content_change(tmp_path: Path) -> None:

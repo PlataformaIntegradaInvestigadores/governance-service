@@ -140,6 +140,35 @@ conteos, métricas y transiciones en SQLite y usa la revisión asíncrona existe
 
 ## Flujo de gobernanza
 
+```mermaid
+sequenceDiagram
+    actor S as Solicitante
+    participant P as PEP
+    participant D as PDP
+    participant U as Servicio gobernado
+    participant A as Almacén
+    participant H as Revisión (HITL)
+    actor R as Administrador
+    S->>P: Petición
+    P->>U: Petición reenviada
+    U-->>P: Salida
+    P->>D: Salida y política
+    D-->>P: Veredicto
+    P->>A: Decisión, evento y, si se retiene, caso (una transacción)
+    alt Permitir
+        P-->>S: 200 con la salida
+    else Denegar, o fallo al evaluar o guardar
+        P-->>S: 403
+    else Retener
+        P-->>S: 202 con review_id y review_token
+        R->>H: Abre y resuelve el caso
+        H->>A: Resolución y evento
+        S->>P: Consulta con review_token
+        P->>A: Lee el caso y su resolución
+        P-->>S: 200, 202 o 403
+    end
+```
+
 1. El solicitante llama a una ruta gobernada. El servicio reenvía la petición
    al servicio de origen.
 2. El evaluador aplica la política versionada: Q&A devuelve `allow`, `suspend`
@@ -357,34 +386,35 @@ función no libera contenido ni crea auditoría.
 
 ```mermaid
 flowchart TB
-    Front["centinela-front"] <--> GW["gateway-service"]
-    GW <-->|"rutas gobernadas"| PEP
-    GW <-->|"X-Admin-Token"| HITL
-    GW <-->|"X-Admin-Token"| XAI
+    Front["centinela-front"] --> GW["gateway-service"]
+    GW -->|"solicitante: rutas gobernadas"| PEP
+    GW -->|"administrador: X-Admin-Token"| HITL
+    GW -->|"administrador: X-Admin-Token"| XAI
 
     subgraph Governance["governance-service"]
-        direction TB
         PEP["Punto de aplicación (PEP)"]
-        POL["Almacén de políticas"] -->|"versión aplicable"| PEP
-        PEP <-->|"salida y veredicto"| PDP["Punto de decisión (PDP)"]
-        PEP <-->|"nivel de control"| MON["Monitor de equidad"]
-        PEP -->|"salida retenida"| HITL["Revisión humana (HITL)"]
+        HITL["Revisión humana (HITL)"]
+        XAI["Explicabilidad"]
+        PEP -->|"pide la versión"| POL["Almacén de políticas"]
+        PEP -->|"evalúa la salida"| PDP["Punto de decisión (PDP)"]
+        PEP -->|"solo recomendaciones"| MON["Monitor de equidad"]
+        PEP -->|"abre y consulta casos"| HITL
         PEP --> AUD["Registro de auditoría"]
         MON --> AUD
         HITL --> AUD
-        AUD --> XAI["Explicabilidad"]
     end
 
-    PEP <--> QA["search-service"]
-    PEP <--> RAG["rag-service"]
-    PEP <--> REC["ethical-recommender-service"]
-    HITL -.->|"valida el token"| QA
-    AUD <--> DB[("PostgreSQL")]
-    DB -->|"checkpoint-audit"| CP["Punto de control externo"]
+    PEP -->|"reenvía la petición"| UP["Servicios gobernados:<br/>search-service, rag-service,<br/>ethical-recommender-service"]
+    AUD --> DB[("PostgreSQL")]
+    XAI --> DB
+    CLI["Tarea programada:<br/>checkpoint-audit"] --> DB
+    CLI --> CP["Punto de control externo"]
 ```
 
-En local, SQLite puede ocupar el lugar de PostgreSQL. Las rutas no gobernadas
-van del gateway a cada servicio y no aparecen.
+Cada flecha va de quien llama a quien responde. El token de administrador se
+valida en `search-service`. En local, SQLite puede ocupar el lugar de
+PostgreSQL. Las rutas no gobernadas van del gateway a cada servicio y no
+aparecen.
 
 Capas con la regla de dependencia hacia adentro:
 

@@ -3,6 +3,7 @@ import logging
 import sqlite3
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -13,6 +14,7 @@ from fastapi.testclient import TestClient
 from app.application.resolve_review import ReviewCases
 from app.core.config import Settings
 from app.domain.qa import Assessment, QaPolicy, RecordedAssessment, Verdict
+from app.domain.rag import RagTiming, RetainedRagContent
 from app.domain.resolution import (
     InvalidRecommendationResolutionError,
     JustificationRequiredError,
@@ -29,6 +31,14 @@ from app.domain.review import (
     RetainedRecommendation,
     ReviewCase,
     ReviewCaseIntegrityError,
+)
+from app.domain.rubric import (
+    ClaimLabel,
+    DefectLabel,
+    InvalidRubricLabelsError,
+    QuestionLabel,
+    RubricLabel,
+    rubric_labels_for,
 )
 from app.domain.supervision import ADMIN_SUPERVISOR, Supervisor
 from app.infrastructure.sqlite_assessment_repository import (
@@ -785,3 +795,108 @@ def test_correction_of_another_case_kind_is_rejected_without_storing():
             modified_rag_answer="Synthetic answer [1].",
         )
     assert not saved
+
+
+# Rubric labels (ADR 0014)
+
+LABELS = (
+    RubricLabel(1, ClaimLabel.SUPPORTED, QuestionLabel.RELEVANT),
+    RubricLabel(3, defect=DefectLabel.FABRICATION),
+)
+
+
+def test_labels_are_stored_in_order_and_part_of_the_final_resolution(
+    assess, reviews, database
+):
+    case_id = assess(payload()).review_case_id
+    decide = partial(reviews.resolve, case_id, ANA, ReviewOutcome.REJECT, "Fabricated")
+
+    created = decide(rubric_labels=LABELS[::-1])
+
+    assert created.created
+    stored = SqliteReviewResolutionRepository(database).get(case_id)
+    assert stored.rubric_labels == LABELS
+    assert not decide(rubric_labels=LABELS).created
+    with pytest.raises(ReviewCaseAlreadyResolvedError):
+        decide()
+
+
+def test_labels_do_not_replace_the_justification(assess, reviews, database):
+    case_id = assess(payload()).review_case_id
+    with pytest.raises(JustificationRequiredError):
+        reviews.resolve(case_id, ANA, ReviewOutcome.REJECT, rubric_labels=LABELS)
+    assert count_resolutions(database) == 0
+
+
+def test_expiry_carries_no_labels():
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    with pytest.raises(ValueError, match="no rubric labels"):
+        ReviewResolution(
+            "r", "c", ReviewOutcome.EXPIRED, now, now, None, rubric_labels=LABELS
+        )
+
+
+@pytest.mark.parametrize("codes", [{"position": 0, "claim": "R"}, {"position": 1}])
+def test_label_needs_a_position_and_a_code(codes):
+    with pytest.raises(InvalidRubricLabelsError):
+        RubricLabel(**codes)
+
+
+def test_labels_must_fit_the_retained_content():
+    recommendation = RetainedRecommendation("{}", (1,), "approve", True)
+    rag = RetainedRagContent(
+        "Q", "First [1].\n \n\nSecond.\n\n", (), RagTiming(0, 0, 0, 0)
+    )
+    claim = RubricLabel(2, ClaimLabel.PARTIAL)
+
+    assert rubric_labels_for(recommendation, ()) == ()
+    assert rubric_labels_for(rag, [claim]) == (claim,)
+    for content, labels in (
+        (recommendation, [claim]),
+        (rag, [RubricLabel(3, ClaimLabel.PARTIAL)]),
+        (rag, [RubricLabel(1, question=QuestionLabel.RELEVANT)]),
+        (rag, [claim, claim]),
+    ):
+        with pytest.raises(InvalidRubricLabelsError):
+            rubric_labels_for(content, labels)
+
+
+def test_resolution_route_returns_the_labels(api, assess):
+    client, _ = api
+    case_url = f"/api/v1/review-cases/{assess(payload()).review_case_id}"
+    body = {
+        "outcome": "reject",
+        "justification": "Reviewed",
+        "rubric_labels": [{"position": 2, "claim": "N", "defect": "G1"}],
+    }
+
+    created = client.post(f"{case_url}/resolution", json=body, headers=AUTH)
+
+    assert created.status_code == 201
+    labels = [{"position": 2, "claim": "N", "question": None, "defect": "G1"}]
+    assert created.json()["rubric_labels"] == labels
+    view = client.get(case_url, headers=AUTH).json()
+    assert view["resolution"]["rubric_labels"] == labels
+
+
+@pytest.mark.parametrize(
+    ("labels", "code"),
+    [
+        ([], "INVALID_REQUEST"),
+        ([{"position": 1, "claim": "X"}], "INVALID_REQUEST"),
+        ([{"position": True, "claim": "R"}], "INVALID_REQUEST"),
+        ([{"position": 1, "claim": "R", "note": "x"}], "INVALID_REQUEST"),
+        ([{"position": 1}], "INVALID_RUBRIC_LABELS"),
+        ([{"position": 4, "claim": "R"}], "INVALID_RUBRIC_LABELS"),
+    ],
+)
+def test_invalid_labels_store_nothing(api, assess, database, labels, code):
+    client, _ = api
+    case_id = assess(payload()).review_case_id
+    response = client.post(
+        f"/api/v1/review-cases/{case_id}/resolution",
+        json={"outcome": "approve", "rubric_labels": labels},
+        headers=AUTH,
+    )
+    assert_error(response, 422, code)
+    assert count_resolutions(database) == 0

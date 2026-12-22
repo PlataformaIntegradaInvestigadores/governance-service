@@ -57,7 +57,7 @@ def generate(
         return _denied(request)
     upstream = state.qa_upstream.generate(payload)
     try:
-        record = state.qa_assessor.execute(upstream)
+        record = state.qa_assessor.execute(upstream, payload)
         if record.assessment.verdict is Verdict.ALLOW:
             return _deliver(request, record.assessment_id, retain_qa_content(upstream))
     except (OSError, ValueError, *STORAGE_ERRORS):

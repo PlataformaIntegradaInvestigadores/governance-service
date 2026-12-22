@@ -350,6 +350,35 @@ def test_review_is_private_and_only_authorized_resolution_releases(
         assert _deliveries(settings.database) == []
 
 
+def test_reviewer_sees_the_request_and_the_requester_never_gets_it_back(
+    client, respx_mock
+):
+    respx_mock.get("http://search.test/internal/auth/validate-admin-token/").respond(
+        204
+    )
+    respx_mock.post(_UPSTREAM).respond(json=_QA)
+    source = {"article_id": 1, "title": "Sent title", "abstract": "Sent source text"}
+    body = {"query": "Synthetic query", "documents": [source]}
+    held = client.post(_GENERATE, json=body).json()
+    case_url = f"/api/v1/review-cases/{held['review_id']}"
+    admin = {"X-Admin-Token": "synthetic"}
+
+    case = client.get(case_url, headers=admin).json()
+
+    assert case["query"] == "Synthetic query"
+    assert case["submitted_documents"] == [
+        {"article_id": "1", "title": "Sent title", "text": "Sent source text"}
+    ]
+    client.post(f"{case_url}/resolution", json={"outcome": "approve"}, headers=admin)
+    released = client.get(
+        f"/api/v1/governed/qa/reviews/{held['review_id']}",
+        headers={"Authorization": f"Bearer {held['review_token']}"},
+    )
+    assert released.status_code == 200
+    assert set(released.json()) == {"status", "qa_pairs", "source_docs"}
+    assert "Sent source text" not in released.text
+
+
 def test_complete_output_is_allowed_only_by_explicit_version(
     client, settings, respx_mock
 ):

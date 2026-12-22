@@ -12,7 +12,8 @@ arquitectura están en inglés, en [`docs/contracts/`](docs/contracts/) y
 
 ## Estado
 
-El servicio es un prototipo local. Funciona hoy:
+El servicio es un prototipo desplegado en staging, detrás de `gateway-service`.
+Funciona hoy:
 
 - Q&A gobernada: proxy de `search-service/generate-qa` con evaluación,
   retención y entrega diferida.
@@ -22,8 +23,7 @@ El servicio es un prototipo local. Funciona hoy:
 - Autenticación de administradores mediante `X-Admin-Token`.
 - Muestreo retrospectivo reproducible de entregas de Q&A.
 
-Pendiente: integración con gateway y frontend y políticas institucionales
-aprobadas. El almacén PostgreSQL con cadena de hashes cubre Q&A, revisión,
+Pendiente: políticas institucionales aprobadas. El almacén PostgreSQL con cadena de hashes cubre Q&A, revisión,
 recomendaciones, RAG y explicaciones. Las políticas incluidas (`policies/*.yaml` y su gemelo JSON) son borradores experimentales, no
 umbrales institucionales.
 
@@ -355,6 +355,37 @@ función no libera contenido ni crea auditoría.
 
 ## Arquitectura
 
+```mermaid
+flowchart LR
+    Front["centinela-front"] <--> GW["gateway-service"]
+    GW <-->|"rutas gobernadas"| PEP
+    GW <-->|"X-Admin-Token"| HITL
+    GW <-->|"X-Admin-Token"| XAI
+
+    subgraph Governance["governance-service"]
+        direction TB
+        PEP["Punto de aplicación (PEP)"]
+        POL["Almacén de políticas"] -->|"versión aplicable"| PEP
+        PEP <-->|"salida y veredicto"| PDP["Punto de decisión (PDP)"]
+        PEP <-->|"nivel de control"| MON["Monitor de equidad"]
+        PEP -->|"salida retenida"| HITL["Revisión humana (HITL)"]
+        PEP --> AUD["Registro de auditoría"]
+        MON --> AUD
+        HITL --> AUD
+        AUD --> XAI["Explicabilidad"]
+    end
+
+    PEP <--> QA["search-service"]
+    PEP <--> RAG["rag-service"]
+    PEP <--> REC["ethical-recommender-service"]
+    HITL -.->|"valida el token"| QA
+    AUD <--> DB[("PostgreSQL")]
+    DB -->|"checkpoint-audit"| CP["Punto de control externo"]
+```
+
+En local, SQLite puede ocupar el lugar de PostgreSQL. Las rutas no gobernadas
+van del gateway a cada servicio y no aparecen.
+
 Capas con la regla de dependencia hacia adentro:
 
 - `app/domain`: modelos inmutables y protocolos de repositorio, sin frameworks.
@@ -366,9 +397,9 @@ Capas con la regla de dependencia hacia adentro:
 - `app/main.py`: raíz de composición.
 
 `tests/test_architecture.py` verifica la regla de dependencia. OpenAPI declara
-como servidor `GOVERNANCE_PUBLIC_BASE_PATH`. El gateway publicaría el servicio
-en `/api/governance` y reescribiría a `/api/v1`; esa integración requiere un PR
-aparte en el gateway.
+como servidor `GOVERNANCE_PUBLIC_BASE_PATH`. El gateway publica el servicio en
+`/api/governance` y reescribe a `/api/v1`; además dirige aquí las rutas públicas
+de Q&A, recomendaciones y RAG (ver el README de `gateway-service`).
 
 ## Calidad
 

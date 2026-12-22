@@ -196,7 +196,7 @@ class ReviewCases:
         if existing is not None:
             return self._replay(existing, requested)
         if requested.resolved_at >= requested.expires_at:
-            self._expire(case)
+            self._expire(case.case_id, case.created_at)
             raise ReviewCaseExpiredError("Review window closed")
         reasons = self._record(case).assessment.reason_codes
         if justification_required(outcome, reasons) and not requested.justification:
@@ -242,21 +242,24 @@ class ReviewCases:
         raise InvalidReviewModificationError("Modification must match the case kind")
 
     def expire_overdue(self) -> int:
-        """Record an expiry for every pending case whose window has closed."""
+        """Record an expiry for every pending case whose window has closed.
+
+        Works on metadata only: retention may already have removed the content.
+        """
         expired = 0
         cutoff = self._clock() - self._window
-        for case_id in self._resolutions.pending_case_ids(cutoff):
-            if self._expire(self._case(case_id)):
+        for case_id, created_at in self._resolutions.pending_cases(cutoff):
+            if self._expire(case_id, created_at):
                 expired += 1
         return expired
 
-    def _expire(self, case: ReviewCase) -> bool:
+    def _expire(self, case_id: str, created_at: datetime) -> bool:
         resolution = ReviewResolution(
             str(uuid4()),
-            case.case_id,
+            case_id,
             ReviewOutcome.EXPIRED,
             self._clock(),
-            case.created_at + self._window,
+            created_at + self._window,
             None,
         )
         try:

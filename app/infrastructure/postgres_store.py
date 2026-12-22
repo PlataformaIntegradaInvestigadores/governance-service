@@ -615,16 +615,16 @@ class PostgresReviewResolutionRepository:
             "utf-8"
         )
 
-    def pending_case_ids(self, created_before: datetime) -> tuple[str, ...]:
+    def pending_cases(self, opened_until: datetime) -> tuple[tuple[str, datetime], ...]:
         with self._database.connect() as connection:
             rows = connection.execute(
-                "SELECT c.case_id FROM review_cases c "
+                "SELECT c.case_id, c.created_at FROM review_cases c "
                 "LEFT JOIN review_resolutions r ON r.case_id = c.case_id "
-                "WHERE r.case_id IS NULL AND c.created_at < %s "
+                "WHERE r.case_id IS NULL AND c.created_at <= %s "
                 "ORDER BY c.created_at",
-                (created_before,),
+                (opened_until,),
             ).fetchall()
-        return tuple(row[0] for row in rows)
+        return tuple((case_id, _utc(created_at)) for case_id, created_at in rows)
 
 
 class PostgresQaDeliveryRepository:

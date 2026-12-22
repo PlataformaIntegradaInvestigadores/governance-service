@@ -778,7 +778,7 @@ class SqliteReviewResolutionRepository:
             bool(departed) if departed is not None else None,
         )
 
-    def pending_case_ids(self, created_before: datetime) -> tuple[str, ...]:
+    def pending_cases(self, opened_until: datetime) -> tuple[tuple[str, datetime], ...]:
         with closing(sqlite3.connect(self._path)) as connection:
             rows = connection.execute(
                 "SELECT c.case_id, c.created_at FROM review_cases c "
@@ -787,7 +787,7 @@ class SqliteReviewResolutionRepository:
             ).fetchall()
         # Compared as datetimes: stored ISO strings may differ in offset format.
         return tuple(
-            case_id
+            (case_id, opened_at)
             for case_id, created_at in rows
-            if datetime.fromisoformat(created_at) < created_before
+            if (opened_at := datetime.fromisoformat(created_at)) <= opened_until
         )

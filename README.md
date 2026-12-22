@@ -223,6 +223,9 @@ Reglas de resolución (`approve`, `modify` o `reject`):
   recibe 409 `CASE_ALREADY_RESOLVED`.
 - El caso vence tras `REVIEW_WINDOW_MINUTES`. Una resolución tardía registra el
   vencimiento y recibe 409 `CASE_EXPIRED`; la salida vencida nunca se libera.
+  Los casos que nadie intenta resolver quedan registrados como vencidos con
+  `python -m app.cli expire-reviews` (ver
+  [Vencimiento de casos](#vencimiento-de-casos)).
 - Otros errores: 404 `CASE_NOT_FOUND`, 422 `JUSTIFICATION_REQUIRED` o
   `INVALID_REQUEST`. Los cuerpos de error solo traen `code` y `trace_id`.
 - Si el contenido guardado de un caso ya no coincide con su digest (por
@@ -262,8 +265,8 @@ retención ya borró el contenido del caso, la explicación sale sin evidencia.
 Límites del prototipo: SQLite no cifra en reposo, y quien pueda abrir el
 archivo puede leer o reemplazar registros, o desactivar triggers y checksums.
 No es una cadena de hashes, un log anclado ni una base de producción. No se
-auditan las vistas, no hay listado de casos y ningún planificador llama a
-`ReviewCases.expire_overdue()`. Ver
+auditan las vistas y ningún comando registra los vencimientos en SQLite
+(`expire-reviews` solo trabaja con PostgreSQL). Ver
 [ADR 0001](docs/adr/0001-protected-review-cases-in-local-store.md).
 
 ## Almacén PostgreSQL
@@ -306,6 +309,27 @@ bien formados: la cadena prueba que el historial no cambió, no que cada evento
 sea legítimo. Ver
 [ADR 0008](docs/adr/0008-postgresql-audit-store-with-hash-chain.md) y
 [ADR 0013](docs/adr/0013-audited-records-checked-against-their-events.md).
+
+### Vencimiento de casos
+
+`python -m app.cli expire-reviews`, con el rol de ejecución, registra cada caso
+de Q&A, RAG o recomendaciones que venció sin resolución: guarda la resolución
+`expired` y su evento `review.resolved`. Escribe `{"expired": <n>}`.
+
+- Usa `GOVERNANCE_REVIEW_WINDOW_MINUTES`; debe tener el mismo valor que en el
+  servicio.
+- No toca los casos en plazo ni los resueltos. Repetirlo no crea eventos nuevos,
+  y si se interrumpe, la siguiente ejecución registra los que falten.
+- Solo lee metadatos: no necesita `GOVERNANCE_CONTENT_KEYS` y también registra
+  casos cuyo contenido ya purgó la retención.
+- En el evento, `expires_at` es el momento en que venció el caso y `resolved_at`
+  el momento en que se registró.
+
+El servicio no lo ejecuta por su cuenta. Lo programa
+`centinela-ops/production/governance/run_scheduled_jobs.sh`, antes de
+`purge-expired` y `checkpoint-audit`. Entre dos ejecuciones, un caso vencido
+sigue bloqueado aunque su evento todavía no exista. Ver
+[ADR 0003](docs/adr/0003-final-review-resolutions-with-expiry.md).
 
 ### Contenido cifrado y retención
 

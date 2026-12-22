@@ -1,7 +1,7 @@
-# Policy Cards and Model Cards
+# Policy, Model and System Cards
 
-Human-readable documentation for every versioned governance policy and every
-governed upstream model (AB#217, AB#218). A card describes what a policy or
+Human-readable documentation for every versioned governance policy, every
+governed upstream model and the service as a whole (AB#217, AB#218). A card describes what a policy or
 model does, who decided its values, how it is evaluated and what it does not
 guarantee. A card does not change runtime behavior: the service reads only the
 policy files in `policies/`.
@@ -23,6 +23,7 @@ policy files in `policies/`.
 | --- | --- |
 | `policies/<policy file stem>.md` | One Policy Card per file in `policies/` |
 | `models/<model>.md` | One Model Card per governed upstream |
+| `system/governance-service.md` | The System Card: cases, people, interactions and limits |
 
 A policy card can exist before its policy file reaches this branch. Cards for
 policies developed on other branches carry the source commit and become
@@ -37,7 +38,8 @@ Each card starts with a metadata table. The rows `Policy file` and
 - the card's `Content SHA-256` equals the SHA-256 of the policy's canonical
   JSON (keys sorted, separators `,` and `:`, UTF-8, no ASCII escaping), so a
   content change without a card update fails the test;
-- every Model Card linked from a Policy Card exists.
+- every Model Card linked from a Policy Card exists;
+- the System Card links every Policy Card and Model Card, and its links exist.
 
 The canonical hash ignores formatting and line endings. It documents the file
 contents; it is not the snapshot checksum that the service stores with each

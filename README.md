@@ -356,7 +356,7 @@ función no libera contenido ni crea auditoría.
 ## Arquitectura
 
 ```mermaid
-flowchart LR
+flowchart TB
     Front["centinela-front"] <--> GW["gateway-service"]
     GW <-->|"rutas gobernadas"| PEP
     GW <-->|"X-Admin-Token"| HITL
